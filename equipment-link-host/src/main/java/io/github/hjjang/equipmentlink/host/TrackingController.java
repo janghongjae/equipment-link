@@ -56,6 +56,27 @@ public class TrackingController {
         return ResponseEntity.ok(Map.of("lotId", lotId));
     }
 
+    /** 멈춰 선 Lot 을 같은 스텝부터 다시 태운다. */
+    @PostMapping("/lots/{lotId}/retry")
+    public ResponseEntity<Void> retryStep(@PathVariable String lotId){
+        tracking.retryStep(lotId);
+        return ResponseEntity.accepted().build();
+    }
+
+    /** 앞선 스텝으로 되돌린다. */
+    @PostMapping("/lots/{lotId}/rework")
+    public ResponseEntity<Void> reworkTo(@PathVariable String lotId, @RequestParam int stepNo){
+        tracking.reworkTo(lotId, stepNo);
+        return ResponseEntity.accepted().build();
+    }
+
+    /** 더 진행하지 않는다. */
+    @PostMapping("/lots/{lotId}/scrap")
+    public ResponseEntity<Void> scrap(@PathVariable String lotId){
+        tracking.scrap(lotId);
+        return ResponseEntity.accepted().build();
+    }
+
     @GetMapping("/lots/{lotId}/history")
     public List<LotHistory> historyOf(@PathVariable String lotId){
         return lots.historyOf(lotId);

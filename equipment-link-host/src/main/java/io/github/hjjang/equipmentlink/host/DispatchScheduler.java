@@ -31,9 +31,16 @@ public class DispatchScheduler {
     @Autowired
     private LotRepository lots;
 
+    @Autowired
+    private EquipmentRegistry equipments;
+
     @Scheduled(fixedDelayString = "${equipment-link.dispatch-interval-ms:2000}")
     public void fillIdleChambers(){
         for (EquipmentLinkProperties.Equipment equipment : properties.equipments()) {
+            // 끊긴 장비에 태우면 기록을 열었다 되돌리는 일만 되풀이된다.
+            if (!equipments.isReady(equipment.id())) {
+                continue;
+            }
             Set<String> busy = Set.copyOf(lots.busyChambersOn(equipment.id()));
             for (String chamber : equipment.chambers()) {
                 if (busy.contains(chamber)) {

@@ -80,6 +80,7 @@ class TrackingIntegrationTest {
     @Autowired
     private MockMvc web;
 
+    private HsmsTimers timers;
     private HsmsPassiveEndpoint endpoint;
     private VirtualEquipment equipment;
 
@@ -102,8 +103,13 @@ class TrackingIntegrationTest {
                 insert into route_step (route_id, step_no, step_name, recipe_id)
                 values ('R-LONG', 1, 'SOAK', 'RECIPE-LONG')
                 """).update();
+        db.sql("insert into route (route_id, description) values ('R-MEDIUM', '잠깐 걸리는 한 칸')").update();
+        db.sql("""
+                insert into route_step (route_id, step_no, step_name, recipe_id)
+                values ('R-MEDIUM', 1, 'BAKE', 'RECIPE-MEDIUM')
+                """).update();
 
-        HsmsTimers timers = new HsmsTimers(Duration.ofSeconds(2), Duration.ofMillis(100), Duration.ofSeconds(2),
+        timers = new HsmsTimers(Duration.ofSeconds(2), Duration.ofMillis(100), Duration.ofSeconds(2),
                 Duration.ofSeconds(5), Duration.ofSeconds(2), Duration.ofSeconds(30));
         endpoint = new HsmsPassiveEndpoint(0, 1, timers);
         equipment = VirtualEquipment.listenOn(endpoint, new GemIdentity("ETCH-200", "1.4.2"), List.of("CH1", "CH2"));
@@ -111,6 +117,7 @@ class TrackingIntegrationTest {
                 EquipmentProfile.etch200(), timers, tracking);
         assertThat(equipment.awaitConnection(Duration.ofSeconds(10))).isTrue();
         equipment.loadRecipe(new ProcessRecipe("RECIPE-A", Duration.ofMillis(200)));
+        equipment.loadRecipe(new ProcessRecipe("RECIPE-MEDIUM", Duration.ofMillis(1500)));
         equipment.loadRecipe(new ProcessRecipe("RECIPE-LONG", Duration.ofSeconds(20)));
         equipments.register(link);
     }
@@ -227,6 +234,10 @@ class TrackingIntegrationTest {
         assertThatThrownBy(() -> tracking.trackIn("LOT-0001", "EQ-9", "CH1"))
                 .isInstanceOf(TrackingException.class)
                 .hasMessageContaining("붙어 있지 않은 장비");
+
+        // 넘기지 못했으니 열어 둔 기록도 남아서는 안 된다
+        assertThat(lots.findLot("LOT-0001").status()).isEqualTo(LotStatus.WAITING);
+        assertThat(lots.historyOf("LOT-0001")).isEmpty();
     }
 
     @Test
@@ -292,18 +303,153 @@ class TrackingIntegrationTest {
     }
 
     @Test
-    @DisplayName("장비에 이상이 걸리면 그 장비에서 돌던 Lot 이 멈춰 선다")
-    void alarmHoldsLotsRunningOnThatEquipment(){
+    @DisplayName("가벼운 이상은 Lot 을 멈춰 세우되 공정은 그대로 둔다")
+    void mildAlarmHoldsTheLotWhileProcessingContinues(){
+        tracking.createLot("LOT-LONG", "R-LONG");
+        tracking.trackIn("LOT-LONG", "EQ-1", "CH1");
+
+        equipment.raiseAlarm(EquipmentCatalog.COOLANT_LEVEL_LOW);
+
+        waitUntil(() -> lots.findLot("LOT-LONG").status() == LotStatus.HOLD, "멈춰 서지 않았다");
+        // 아직 챔버 안에서 돌고 있으므로 이력은 열린 채로 둔다
+        assertThat(lots.historyOf("LOT-LONG")).singleElement()
+                .satisfies(history -> assertThat(history.trackedOut()).isNull());
+        assertThat(lots.countAlarms("EQ-1")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("무거운 이상은 공정까지 세우므로 스텝이 중단으로 닫힌다")
+    void haltingAlarmClosesTheStepAsStopped(){
         tracking.createLot("LOT-LONG", "R-LONG");
         tracking.trackIn("LOT-LONG", "EQ-1", "CH1");
 
         equipment.raiseAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE);
 
         waitUntil(() -> lots.findLot("LOT-LONG").status() == LotStatus.HOLD, "멈춰 서지 않았다");
-        // 아직 챔버 안에 있으므로 이력은 열린 채로 둔다
+        waitUntil(() -> lots.historyOf("LOT-LONG").get(0).trackedOut() != null, "이력이 닫히지 않았다");
         assertThat(lots.historyOf("LOT-LONG")).singleElement()
-                .satisfies(history -> assertThat(history.trackedOut()).isNull());
-        assertThat(lots.countAlarms("EQ-1")).isEqualTo(1);
+                .satisfies(history -> assertThat(history.result()).isEqualTo("STOPPED"));
+        // 챔버가 비었으므로 다른 Lot 을 받을 수 있다
+        assertThat(lots.busyChambersOn("EQ-1")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("멈춰 선 Lot 은 공정이 끝나도 저절로 풀리지 않는다")
+    void heldLotDoesNotResumeOnItsOwn(){
+        tracking.createLot("LOT-MED", "R-MEDIUM");
+        tracking.trackIn("LOT-MED", "EQ-1", "CH1");
+        equipment.raiseAlarm(EquipmentCatalog.COOLANT_LEVEL_LOW);
+        waitUntil(() -> lots.findLot("LOT-MED").status() == LotStatus.HOLD, "멈춰 서지 않았다");
+
+        // 공정은 그대로 끝나 완료 보고가 올라온다
+        waitUntil(() -> lots.historyOf("LOT-MED").get(0).trackedOut() != null, "공정이 끝나지 않았다");
+
+        assertThat(lots.findLot("LOT-MED").status()).isEqualTo(LotStatus.HOLD);
+        assertThat(lots.findLot("LOT-MED").currentStep()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("멈춘 Lot 을 같은 스텝부터 다시 태울 수 있다")
+    void retryPutsTheHeldLotBackInLine(){
+        tracking.createLot("LOT-LONG", "R-LONG");
+        tracking.trackIn("LOT-LONG", "EQ-1", "CH1");
+        equipment.raiseAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE);
+        waitUntil(() -> lots.findLot("LOT-LONG").status() == LotStatus.HOLD, "멈춰 서지 않았다");
+
+        tracking.retryStep("LOT-LONG");
+
+        assertThat(lots.findLot("LOT-LONG").status()).isEqualTo(LotStatus.WAITING);
+        assertThat(lots.findLot("LOT-LONG").currentStep()).isEqualTo(1);
+        assertThat(tracking.dispatchNext("EQ-1", "CH2")).isEqualTo("LOT-LONG");
+    }
+
+    @Test
+    @DisplayName("앞선 스텝으로 되돌리면 그 자리부터 다시 지난다")
+    void reworkSendsTheLotBack(){
+        tracking.createLot("LOT-0001", "R-LOGIC");
+        tracking.dispatchNext("EQ-1", "CH1");
+        waitUntil(() -> lots.findLot("LOT-0001").currentStep() == 2, "다음 스텝으로 가지 않았다");
+        tracking.dispatchNext("EQ-1", "CH1");
+        waitUntil(() -> lots.findLot("LOT-0001").currentStep() == 3, "세 번째 스텝으로 가지 않았다");
+        tracking.trackIn("LOT-0001", "EQ-1", "CH1");
+        equipment.raiseAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE);
+        waitUntil(() -> lots.findLot("LOT-0001").status() == LotStatus.HOLD, "멈춰 서지 않았다");
+
+        tracking.reworkTo("LOT-0001", 2);
+
+        assertThat(lots.findLot("LOT-0001").currentStep()).isEqualTo(2);
+        assertThat(lots.findLot("LOT-0001").status()).isEqualTo(LotStatus.WAITING);
+    }
+
+    @Test
+    @DisplayName("지나지 않은 앞자리로는 되돌릴 수 없다")
+    void refusesReworkToAStepNotYetReached(){
+        tracking.createLot("LOT-LONG", "R-LONG");
+        tracking.trackIn("LOT-LONG", "EQ-1", "CH1");
+        equipment.raiseAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE);
+        waitUntil(() -> lots.findLot("LOT-LONG").status() == LotStatus.HOLD, "멈춰 서지 않았다");
+
+        assertThatThrownBy(() -> tracking.reworkTo("LOT-LONG", 5))
+                .isInstanceOf(TrackingException.class)
+                .hasMessageContaining("되돌릴 수 없는 자리");
+    }
+
+    @Test
+    @DisplayName("폐기한 Lot 은 더 이상 흐름에 올라오지 않는다")
+    void scrappedLotLeavesTheLine(){
+        tracking.createLot("LOT-LONG", "R-LONG");
+        tracking.trackIn("LOT-LONG", "EQ-1", "CH1");
+        equipment.raiseAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE);
+        waitUntil(() -> lots.findLot("LOT-LONG").status() == LotStatus.HOLD, "멈춰 서지 않았다");
+
+        tracking.scrap("LOT-LONG");
+
+        assertThat(lots.findLot("LOT-LONG").status()).isEqualTo(LotStatus.SCRAPPED);
+        assertThat(tracking.dispatchNext("EQ-1", "CH2")).isNull();
+    }
+
+    @Test
+    @DisplayName("멈추지 않은 Lot 의 흐름은 사람이 바꿀 수 없다")
+    void refusesToReleaseALotThatIsNotHeld(){
+        tracking.createLot("LOT-LONG", "R-LONG");
+
+        assertThatThrownBy(() -> tracking.retryStep("LOT-LONG"))
+                .isInstanceOf(TrackingException.class)
+                .hasMessageContaining("멈춰 선 Lot 이 아니다");
+    }
+
+    @Test
+    @DisplayName("끊긴 장비에는 태우지 않고 그 앞에서 멈춘다")
+    void refusesToUseADisconnectedEquipment(){
+        tracking.createLot("LOT-LONG", "R-LONG");
+        equipment.dropConnection();
+        waitUntil(() -> !equipments.isReady("EQ-1"), "연결이 끊긴 것으로 보이지 않는다");
+
+        assertThatThrownBy(() -> tracking.trackIn("LOT-LONG", "EQ-1", "CH1"))
+                .isInstanceOf(TrackingException.class)
+                .hasMessageContaining("지시를 받을 수 없는 장비");
+
+        assertThat(lots.findLot("LOT-LONG").status()).isEqualTo(LotStatus.WAITING);
+        assertThat(lots.historyOf("LOT-LONG")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("다시 붙은 호스트가 끊겨 있던 동안의 보고를 받아 Lot 을 진행시킨다")
+    void reconnectingHostPicksUpWhatWasKept(){
+        tracking.createLot("LOT-MED", "R-MEDIUM");
+        tracking.trackIn("LOT-MED", "EQ-1", "CH1");
+
+        equipment.dropConnection();
+        waitUntil(() -> equipment.spoolCount() > 0, "쌓인 보고가 없다");
+        // 끊겨 있는 동안 호스트는 아직 끝난 줄 모른다
+        assertThat(lots.findLot("LOT-MED").status()).isEqualTo(LotStatus.RUNNING);
+
+        equipments.register(EquipmentLink.open("EQ-1", "127.0.0.1", endpoint.port(),
+                EquipmentProfile.etch200(), timers, tracking));
+
+        waitUntil(() -> lots.findLot("LOT-MED").status() == LotStatus.DONE, "쌓여 있던 보고가 반영되지 않았다");
+        assertThat(lots.historyOf("LOT-MED")).singleElement()
+                .satisfies(history -> assertThat(history.result()).isEqualTo("COMPLETED"));
     }
 
     @Test
@@ -331,6 +477,51 @@ class TrackingIntegrationTest {
 
         assertThat(lots.findLot("LOT-SLOW").status()).isEqualTo(LotStatus.WAITING);
         assertThat(lots.historyOf("LOT-SLOW")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("장비가 기억을 잃고 돌아오면 거기 떠 있던 Lot 을 멈춰 세운다")
+    void orphanedLotsAreHeldAfterEquipmentRestart(){
+        tracking.createLot("LOT-LONG", "R-LONG");
+        tracking.trackIn("LOT-LONG", "EQ-1", "CH1");
+        assertThat(lots.findLot("LOT-LONG").status()).isEqualTo(LotStatus.RUNNING);
+
+        restartEquipmentLosingMemory();
+
+        waitUntil(() -> lots.findLot("LOT-LONG").status() == LotStatus.HOLD, "멈춰 서지 않았다");
+        assertThat(lots.historyOf("LOT-LONG")).singleElement()
+                .satisfies(history -> assertThat(history.result()).isEqualTo("ABORTED"));
+        // 챔버가 풀려 다른 Lot 을 받을 수 있다
+        assertThat(lots.busyChambersOn("EQ-1")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("끊겼다 붙었을 뿐이면 돌고 있던 Lot 은 그대로 둔다")
+    void stillRunningLotsSurviveAReconnect(){
+        tracking.createLot("LOT-LONG", "R-LONG");
+        tracking.trackIn("LOT-LONG", "EQ-1", "CH1");
+
+        equipment.dropConnection();
+        equipments.register(EquipmentLink.open("EQ-1", "127.0.0.1", endpoint.port(),
+                EquipmentProfile.etch200(), timers, tracking));
+
+        assertThat(lots.findLot("LOT-LONG").status()).isEqualTo(LotStatus.RUNNING);
+        assertThat(lots.historyOf("LOT-LONG")).singleElement()
+                .satisfies(history -> assertThat(history.trackedOut()).isNull());
+    }
+
+    /** 장비가 전원을 다시 받은 상황. 같은 자리에 새로 서지만 돌리던 것은 기억하지 못한다. */
+    private void restartEquipmentLosingMemory(){
+        int port = endpoint.port();
+        equipment.close();
+        endpoint = new HsmsPassiveEndpoint(port, 1, timers);
+        equipment = VirtualEquipment.listenOn(endpoint, new GemIdentity("ETCH-200", "1.4.2"),
+                List.of("CH1", "CH2"));
+        equipment.loadRecipe(new ProcessRecipe("RECIPE-A", Duration.ofMillis(200)));
+        equipment.loadRecipe(new ProcessRecipe("RECIPE-MEDIUM", Duration.ofMillis(1500)));
+        equipment.loadRecipe(new ProcessRecipe("RECIPE-LONG", Duration.ofSeconds(20)));
+        equipments.register(EquipmentLink.open("EQ-1", "127.0.0.1", port,
+                EquipmentProfile.etch200(), timers, tracking));
     }
 
     private void waitUntil(BooleanSupplier condition, String what){

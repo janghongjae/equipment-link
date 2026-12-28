@@ -22,15 +22,25 @@ public final class EquipmentCatalog {
 
     /** 언제 물어도 뜻이 있는 값. */
     public static final long RUNNING_CHAMBER_COUNT = 201;
+    /** 지금 이 장비가 들고 있는 Lot. 쉼표로 나열하며, 없으면 빈 값이다. */
+    public static final long RUNNING_LOTS = 202;
+    /** 아직 호스트에 전하지 못하고 쌓아 둔 보고의 수. */
+    public static final long SPOOLED_COUNT = 203;
 
     public static final long RECIPE_SELECTED = 5001;
     public static final long PROCESSING_STARTED = 5002;
     public static final long PROCESSING_COMPLETED = 5003;
     public static final long PROCESSING_STOPPED = 5004;
 
-    /** 이 장비가 낼 수 있는 이상. */
+    /**
+     * 이 장비가 낼 수 있는 이상.
+     *
+     * <p>앞의 둘은 걸리면 돌던 공정이 멈춘다. 마지막은 알리기만 하고 공정은 이어진다.
+     * 이상마다 무게가 다르고, 그 무게는 장비가 정한다.
+     */
     public static final long CHAMBER_OVER_TEMPERATURE = 7001;
     public static final long VACUUM_LOST = 7002;
+    public static final long COOLANT_LEVEL_LOW = 7003;
 
     private EquipmentCatalog(){
     }

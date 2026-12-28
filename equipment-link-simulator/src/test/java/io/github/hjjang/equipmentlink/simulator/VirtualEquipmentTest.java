@@ -240,6 +240,53 @@ class VirtualEquipmentTest {
         assertThat(values.get(0).asLong(0)).isZero();
     }
 
+    @Test
+    @DisplayName("무거운 이상이 걸리면 돌던 공정이 선다")
+    void haltingAlarmStopsTheChamber() throws Exception {
+        select("CH1", "RECIPE-LONG");
+        nextEvent();
+        start("CH1", "LOT-0001");
+        nextEvent();
+
+        equipment.raiseAlarm(EquipmentCatalog.VACUUM_LOST);
+
+        GemEventReport halted = nextEvent();
+        assertThat(halted.eventId()).isEqualTo(PROCESSING_STOPPED);
+        assertThat(halted.valueOf(LOT_ID).asAscii()).isEqualTo("LOT-0001");
+        assertThat(equipment.chamber("CH1").state()).isEqualTo(ProcessingState.READY);
+    }
+
+    @Test
+    @DisplayName("가벼운 이상은 알리기만 하고 공정은 이어진다")
+    void mildAlarmLetsProcessingContinue() throws Exception {
+        select("CH1", "RECIPE-LONG");
+        nextEvent();
+        start("CH1", "LOT-0001");
+        nextEvent();
+
+        equipment.raiseAlarm(EquipmentCatalog.COOLANT_LEVEL_LOW);
+
+        assertThat(events.poll(500, TimeUnit.MILLISECONDS)).isNull();
+        assertThat(equipment.chamber("CH1").state()).isEqualTo(ProcessingState.EXECUTING);
+    }
+
+    @Test
+    @DisplayName("무거운 이상은 돌던 챔버만 세우고 비어 있던 챔버는 건드리지 않는다")
+    void haltingAlarmTouchesOnlyRunningChambers() throws Exception {
+        select("CH1", "RECIPE-LONG");
+        nextEvent();
+        start("CH1", "LOT-0001");
+        nextEvent();
+        select("CH2", "RECIPE-LONG");
+        nextEvent();
+
+        equipment.raiseAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE);
+
+        assertThat(nextEvent().valueOf(CHAMBER_ID).asAscii()).isEqualTo("CH1");
+        assertThat(events.poll(500, TimeUnit.MILLISECONDS)).isNull();
+        assertThat(equipment.chamber("CH2").state()).isEqualTo(ProcessingState.READY);
+    }
+
     private GemCommandAck select(String chamber, String recipe){
         return host.command("PP-SELECT", Map.of("CHAMBER", chamber, "PPID", recipe));
     }

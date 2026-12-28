@@ -9,8 +9,11 @@ import io.github.hjjang.equipmentlink.hsms.HsmsTimers;
 import io.github.hjjang.equipmentlink.secs2.SecsItem;
 
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 장비 한 대와 맞닿은 자리. 번호로 오가는 것을 호스트의 말로 옮긴다.
@@ -48,6 +51,11 @@ public final class EquipmentLink implements AutoCloseable {
             link.defineReporting();
             // 어떤 이상을 받을지 고르지 않는다. 호스트가 모르는 이상일수록 받아 둬야 한다.
             link.gem.enableAlarms(0);
+            // 끊겨 있던 동안 장비가 쌓아 둔 것을 받아 온다. 이것을 하지 않으면
+            // 장비가 아무리 잘 쌓아 둬도 영영 내보내지 못한다.
+            link.gem.requestSpooledData();
+            link.awaitSpoolDrained();
+            feed.onReconnected(equipmentId, link.runningLots());
         } catch (RuntimeException e) {
             link.close();
             throw e;
@@ -57,6 +65,11 @@ public final class EquipmentLink implements AutoCloseable {
 
     public String equipmentId(){
         return equipmentId;
+    }
+
+    /** 지금 지시를 보낼 수 있는 상태인지. 끊긴 장비에 Lot 을 태우면 되돌리는 일만 생긴다. */
+    public boolean isReady(){
+        return gem.isReady();
     }
 
     /**
@@ -106,6 +119,36 @@ public final class EquipmentLink implements AutoCloseable {
                 textOf(report, profile.recipeVariable()),
                 textOf(report, profile.processingStateVariable()),
                 report.reports().toString());
+    }
+
+    /** 장비가 지금 들고 있는 Lot. 호스트 기록과 어긋나면 그 Lot 은 장비가 잃어버린 것이다. */
+    public Set<String> runningLots(){
+        String listed = gem.readVariables(List.of(profile.runningLotsVariable())).get(0).asAscii();
+        if (listed.isBlank()) {
+            return Set.of();
+        }
+        return new HashSet<>(Arrays.asList(listed.split(",")));
+    }
+
+    /**
+     * 쌓여 있던 것이 모두 올라올 때까지 기다린다.
+     *
+     * <p>이것을 기다리지 않고 상태를 맞춰 보면, 아직 길 위에 있는 완료 보고 때문에
+     * 멀쩡히 끝난 Lot 을 장비가 잃어버린 것으로 오해한다.
+     */
+    private void awaitSpoolDrained(){
+        long deadline = System.currentTimeMillis() + 10000;
+        while (System.currentTimeMillis() < deadline) {
+            if (gem.readVariables(List.of(profile.spooledCountVariable())).get(0).asLong(0) == 0) {
+                return;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     private EquipmentAlarm translate(GemAlarm alarm){

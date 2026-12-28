@@ -5,6 +5,7 @@ import io.github.hjjang.equipmentlink.host.model.LotStatus;
 import io.github.hjjang.equipmentlink.host.model.RouteStep;
 import io.github.hjjang.equipmentlink.host.model.StepResult;
 import org.springframework.beans.factory.annotation.Autowired;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -106,6 +107,90 @@ public class TrackingService implements EquipmentFeed {
         });
     }
 
+    /**
+     * 멈춰 선 Lot 을 같은 스텝부터 다시 태운다.
+     *
+     * <p>이상이 해소되어 그대로 이어가도 되는 경우다.
+     */
+    public void retryStep(String lotId){
+        transactions.executeWithoutResult(status -> {
+            Lot held = requireHeld(lotId);
+            lots.closeStep(lotId, StepResult.ABORTED);
+            lots.moveLot(lotId, held.currentStep(), LotStatus.WAITING);
+        });
+    }
+
+    /**
+     * 앞선 스텝으로 되돌려 다시 지나게 한다.
+     *
+     * <p>이번 스텝에서 틀어진 것이 앞 공정을 다시 해야 바로잡히는 경우다.
+     * 되돌아간 자리부터의 이력은 새로 쌓이므로, 같은 스텝이 여러 번 찍힌다.
+     */
+    public void reworkTo(String lotId, int stepNo){
+        transactions.executeWithoutResult(status -> {
+            Lot held = requireHeld(lotId);
+            if (stepNo < 1 || stepNo > held.currentStep()) {
+                throw new TrackingException("[TRACK] 되돌릴 수 없는 자리다. lotId=%s, 지금=%d, 요청=%d"
+                        .formatted(lotId, held.currentStep(), stepNo));
+            }
+            lots.closeStep(lotId, StepResult.ABORTED);
+            lots.moveLot(lotId, stepNo, LotStatus.WAITING);
+        });
+    }
+
+    /** 더 진행하지 않기로 한다. 되돌릴 수 없다. */
+    public void scrap(String lotId){
+        transactions.executeWithoutResult(status -> {
+            Lot held = requireHeld(lotId);
+            lots.closeStep(lotId, StepResult.ABORTED);
+            lots.moveLot(lotId, held.currentStep(), LotStatus.SCRAPPED);
+        });
+    }
+
+    /**
+     * 멈춰 선 Lot 인지 확인한다.
+     *
+     * <p>멈추지 않은 Lot 에 이 길을 쓰면 돌고 있는 공정을 가로채게 된다.
+     * 흐름을 사람이 바꾸는 것은 멈춰 세운 뒤에만 할 수 있다.
+     */
+    private Lot requireHeld(String lotId){
+        Lot lot = lots.findLot(lotId);
+        if (lot == null) {
+            throw new TrackingException("[TRACK] 모르는 Lot 이다. lotId=%s".formatted(lotId));
+        }
+        if (lot.status() != LotStatus.HOLD) {
+            throw new TrackingException("[TRACK] 멈춰 선 Lot 이 아니다. lotId=%s, status=%s"
+                    .formatted(lotId, lot.status()));
+        }
+        return lot;
+    }
+
+    /**
+     * 장비에 다시 붙은 뒤, 호스트 기록과 장비의 실제 상태를 맞춰 본다.
+     *
+     * <p>장비가 전원을 다시 받으면 돌리던 것을 기억하지 못한다. 그런데 호스트에는
+     * 열린 이력이 남아 있어, 영영 오지 않을 완료 보고를 기다리게 된다.
+     * 그 Lot 과 그 챔버가 함께 묶여 라인에서 빠진다.
+     *
+     * <p>그래서 장비가 모른다고 한 Lot 은 스텝을 중단으로 닫고 멈춰 세운다.
+     * 웨이퍼는 아직 챔버 안에 있을 수도 있으므로, 어떻게 할지는 사람이 정한다.
+     */
+    @Override
+    public void onReconnected(String equipmentId, Set<String> runningLots){
+        transactions.executeWithoutResult(status -> {
+            for (String lotId : lots.runningLotsOn(equipmentId)) {
+                if (runningLots.contains(lotId)) {
+                    continue;
+                }
+                lots.closeStep(lotId, StepResult.ABORTED);
+                Lot orphan = lots.findLot(lotId);
+                if (orphan != null) {
+                    lots.moveLot(lotId, orphan.currentStep(), LotStatus.HOLD);
+                }
+            }
+        });
+    }
+
     private OpenedStep openStep(String lotId, String equipmentId, String chamberId){
         Lot lot = lots.findLot(lotId);
         if (lot == null) {
@@ -125,9 +210,15 @@ public class TrackingService implements EquipmentFeed {
         return new OpenedStep(lotId, lot.currentStep(), step.recipeId());
     }
 
+    /**
+     * 장비에 넘긴다. 넘기지 못하면 열어 둔 기록을 되돌린다.
+     *
+     * <p>장비를 찾는 일까지 되돌리기 범위 안에 둔다. 붙어 있지 않거나 끊긴 장비를 만나는 것도
+     * 넘기기에 실패한 것이고, 그때 기록만 남아 있으면 그 Lot 과 챔버가 영영 묶인다.
+     */
     private void handOver(OpenedStep opened, String equipmentId, String chamberId){
-        EquipmentLink link = equipments.linkOf(equipmentId);
         try {
+            EquipmentLink link = equipments.linkOf(equipmentId);
             link.selectRecipe(chamberId, opened.recipeId());
             link.startLot(chamberId, opened.lotId());
         } catch (RuntimeException e) {
@@ -149,6 +240,11 @@ public class TrackingService implements EquipmentFeed {
         }
         if (result == StepResult.STOPPED) {
             lots.moveLot(lotId, lot.currentStep(), LotStatus.HOLD);
+            return;
+        }
+        // 멈춰 세워 둔 Lot 은 공정이 끝났더라도 사람이 풀기 전에는 다음 자리로 보내지 않는다.
+        // 챔버는 비워 주되(이력은 닫혔다) 흐름은 그 자리에 세워 둔다.
+        if (lot.status() == LotStatus.HOLD) {
             return;
         }
         int next = lot.currentStep() + 1;

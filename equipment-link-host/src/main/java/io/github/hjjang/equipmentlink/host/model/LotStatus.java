@@ -17,5 +17,7 @@ public enum LotStatus {
     /** 흐름이 멈춰 사람의 판단을 기다린다. */
     HOLD,
     /** 마지막 스텝까지 지났다. */
-    DONE
+    DONE,
+    /** 더 진행하지 않기로 했다. 되돌릴 수 없다. */
+    SCRAPPED
 }

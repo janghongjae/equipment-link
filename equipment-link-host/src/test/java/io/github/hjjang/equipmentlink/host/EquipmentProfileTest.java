@@ -26,6 +26,8 @@ class EquipmentProfileTest {
                 EquipmentCatalog.RECIPE_ID,
                 EquipmentCatalog.PROCESSING_STATE,
                 EquipmentCatalog.RUNNING_CHAMBER_COUNT,
+                EquipmentCatalog.RUNNING_LOTS,
+                EquipmentCatalog.SPOOLED_COUNT,
                 EquipmentCatalog.RECIPE_SELECTED,
                 EquipmentCatalog.PROCESSING_STARTED,
                 EquipmentCatalog.PROCESSING_COMPLETED,

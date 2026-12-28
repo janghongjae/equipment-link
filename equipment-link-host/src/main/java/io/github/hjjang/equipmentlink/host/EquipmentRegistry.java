@@ -18,14 +18,33 @@ public class EquipmentRegistry implements AutoCloseable {
 
     private final Map<String, EquipmentLink> links = new ConcurrentHashMap<>();
 
+    /** 같은 장비에 다시 붙으면 앞의 연결은 닫고 갈아 끼운다. */
     public void register(EquipmentLink link){
-        links.put(link.equipmentId(), link);
+        EquipmentLink previous = links.put(link.equipmentId(), link);
+        if (previous != null) {
+            previous.close();
+        }
     }
 
+    /** 붙어 있고 지시를 받을 수 있는 상태인지. */
+    public boolean isReady(String equipmentId){
+        EquipmentLink link = links.get(equipmentId);
+        return link != null && link.isReady();
+    }
+
+    /**
+     * 지시를 보낼 장비를 찾는다.
+     *
+     * <p>끊긴 장비에 보내면 기한이 다 찰 때까지 걸려 있다가 실패한다.
+     * 그 앞에서 멈추는 편이 빠르고, 무엇이 잘못됐는지도 분명하다.
+     */
     public EquipmentLink linkOf(String equipmentId){
         EquipmentLink link = links.get(equipmentId);
         if (link == null) {
             throw new TrackingException("[TRACK] 붙어 있지 않은 장비다. equipmentId=%s".formatted(equipmentId));
+        }
+        if (!link.isReady()) {
+            throw new TrackingException("[TRACK] 지금 지시를 받을 수 없는 장비다. equipmentId=%s".formatted(equipmentId));
         }
         return link;
     }

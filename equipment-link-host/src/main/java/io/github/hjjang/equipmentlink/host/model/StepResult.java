@@ -11,5 +11,7 @@ package io.github.hjjang.equipmentlink.host.model;
 public enum StepResult {
 
     COMPLETED,
-    STOPPED
+    STOPPED,
+    /** 끝나지 못한 채 사람이 꺼냈다. */
+    ABORTED
 }

@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -38,6 +39,7 @@ public final class VirtualEquipment implements AutoCloseable {
     private final GemEquipment equipment;
     private final Map<String, ProcessChamber> chambers = new LinkedHashMap<>();
     private final Map<String, ProcessRecipe> recipes = new ConcurrentHashMap<>();
+    private final Set<Long> haltingAlarms = ConcurrentHashMap.newKeySet();
     private final ScheduledExecutorService processing;
     private final Object reportLock = new Object();
 
@@ -98,14 +100,19 @@ public final class VirtualEquipment implements AutoCloseable {
                 () -> SecsItem.ascii(reporting.state().name())));
         equipment.declareVariable(GemVariable.of(EquipmentCatalog.RUNNING_CHAMBER_COUNT, "RunningChamberCount", "",
                 () -> SecsItem.u2(runningChambers())));
+        equipment.declareVariable(GemVariable.of(EquipmentCatalog.RUNNING_LOTS, "RunningLots", "",
+                () -> SecsItem.ascii(runningLots())));
+        equipment.declareVariable(GemVariable.of(EquipmentCatalog.SPOOLED_COUNT, "SpooledCount", "",
+                () -> SecsItem.u2(equipment.spoolCount())));
 
         equipment.declareEvent(EquipmentCatalog.RECIPE_SELECTED);
         equipment.declareEvent(EquipmentCatalog.PROCESSING_STARTED);
         equipment.declareEvent(EquipmentCatalog.PROCESSING_COMPLETED);
         equipment.declareEvent(EquipmentCatalog.PROCESSING_STOPPED);
 
-        equipment.declareAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE, "Chamber temperature out of range");
-        equipment.declareAlarm(EquipmentCatalog.VACUUM_LOST, "Vacuum lost");
+        declareHaltingAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE, "Chamber temperature out of range");
+        declareHaltingAlarm(EquipmentCatalog.VACUUM_LOST, "Vacuum lost");
+        equipment.declareAlarm(EquipmentCatalog.COOLANT_LEVEL_LOW, "Coolant level low");
     }
 
     private int runningChambers(){
@@ -124,9 +131,34 @@ public final class VirtualEquipment implements AutoCloseable {
         this.commandDelay = delay;
     }
 
-    /** 이상이 걸린 상황을 만든다. */
+    /** 걸리면 돌던 공정까지 멈추는 이상. 무게가 다른 이상을 가려 두기 위한 것이다. */
+    private void declareHaltingAlarm(long alarmId, String text){
+        equipment.declareAlarm(alarmId, text);
+        haltingAlarms.add(alarmId);
+    }
+
+    /**
+     * 이상이 걸린 상황을 만든다.
+     *
+     * <p>무거운 이상은 돌던 공정까지 멈춘다. 실제 장비도 그러하고, 멈추지 않으면
+     * 호스트는 Lot 이 아직 정상적으로 돌고 있다고 믿는다.
+     */
     public void raiseAlarm(long alarmId){
         equipment.raiseAlarm(alarmId);
+        if (haltingAlarms.contains(alarmId)) {
+            haltRunningChambers();
+        }
+    }
+
+    private void haltRunningChambers(){
+        for (ProcessChamber chamber : chambers.values()) {
+            if (!chamber.endRun()) {
+                continue;
+            }
+            ProcessSnapshot halted = ProcessSnapshot.of(chamber);
+            chamber.release();
+            report(EquipmentCatalog.PROCESSING_STOPPED, halted);
+        }
     }
 
     public void clearAlarm(long alarmId){
@@ -144,6 +176,14 @@ public final class VirtualEquipment implements AutoCloseable {
 
     public int discardedCount(){
         return equipment.discardedCount();
+    }
+
+    /** 지금 들고 있는 Lot 을 쉼표로 이어 붙인다. 호스트가 자기 기록과 맞춰 보는 데 쓴다. */
+    private String runningLots(){
+        return chambers.values().stream()
+                .filter(chamber -> chamber.lotId() != null)
+                .map(ProcessChamber::lotId)
+                .collect(java.util.stream.Collectors.joining(","));
     }
 
     private GemCommandAck performCommand(String command, Map<String, String> parameters){

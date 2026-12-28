@@ -14,6 +14,8 @@ public record EquipmentProfile(long chamberVariable,
                                long recipeVariable,
                                long processingStateVariable,
                                long runningChamberVariable,
+                               long runningLotsVariable,
+                               long spooledCountVariable,
                                long recipeSelectedEvent,
                                long processingStartedEvent,
                                long processingCompletedEvent,
@@ -21,6 +23,6 @@ public record EquipmentProfile(long chamberVariable,
 
     /** ETCH-200 문서에 적힌 번호. */
     public static EquipmentProfile etch200(){
-        return new EquipmentProfile(101, 102, 103, 104, 201, 5001, 5002, 5003, 5004);
+        return new EquipmentProfile(101, 102, 103, 104, 201, 202, 203, 5001, 5002, 5003, 5004);
     }
 }

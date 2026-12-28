@@ -13,4 +13,11 @@ public interface EquipmentFeed {
     void onEvent(EquipmentEvent event);
 
     void onAlarm(EquipmentAlarm alarm);
+
+    /**
+     * 장비에 (다시) 붙어 쌓여 있던 것까지 받아 낸 뒤에 불린다.
+     *
+     * @param runningLots 장비가 지금 실제로 들고 있는 Lot. 호스트 기록과 맞춰 보는 근거다.
+     */
+    void onReconnected(String equipmentId, java.util.Set<String> runningLots);
 }

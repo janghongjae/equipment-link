@@ -3,6 +3,7 @@ package io.github.hjjang.equipmentlink.gem;
 import io.github.hjjang.equipmentlink.hsms.HsmsMessage;
 import io.github.hjjang.equipmentlink.hsms.HsmsReply;
 import io.github.hjjang.equipmentlink.hsms.HsmsSession;
+import io.github.hjjang.equipmentlink.hsms.HsmsState;
 import io.github.hjjang.equipmentlink.hsms.HsmsTimers;
 import io.github.hjjang.equipmentlink.secs2.SecsItem;
 
@@ -56,6 +57,17 @@ public final class GemHost implements AutoCloseable {
 
     public GemCommunicationState communicationState(){
         return communication.get();
+    }
+
+    /**
+     * 지금 메시지를 주고받을 수 있는지.
+     *
+     * <p>연결이 서 있는 것과 통신이 성립한 것이 모두 맞아야 한다.
+     * 둘 중 하나라도 어긋나면 보낸 명령이 기한까지 걸려 있다가 실패한다.
+     */
+    public boolean isReady(){
+        return session.state() == HsmsState.SELECTED
+                && communication.get() == GemCommunicationState.COMMUNICATING;
     }
 
     /** 통신 확립에서 받아 둔 장비의 신원. 확립 전에는 null 이다. */

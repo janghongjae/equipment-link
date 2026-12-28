@@ -116,7 +116,7 @@ class GemSpoolingTest {
                     .withFailMessage("쌓아 둔 보고 %d 번째가 올라오지 않았다", i + 1)
                     .isNotNull();
         }
-        assertThat(equipment.spoolCount()).isZero();
+        waitUntilSpoolIsEmpty();
         assertThat(equipment.discardedCount()).isZero();
     }
 
@@ -239,6 +239,23 @@ class GemSpoolingTest {
         GemEventReport report = received.poll(3, TimeUnit.SECONDS);
         assertThat(report).isNotNull();
         assertThat(report.eventId()).isEqualTo(PROCESSING_COMPLETED);
+    }
+
+    /** 보낸 것만 자리에서 빠지므로, 마지막 한 건이 빠지기까지 아주 잠깐 걸린다. */
+    private void waitUntilSpoolIsEmpty(){
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline) {
+            if (equipment.spoolCount() == 0) {
+                return;
+            }
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        throw new AssertionError("쌓인 것이 다 나가지 않았다");
     }
 
     private <T extends AutoCloseable> T track(T closeable){

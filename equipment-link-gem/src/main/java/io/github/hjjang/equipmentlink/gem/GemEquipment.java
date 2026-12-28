@@ -407,20 +407,38 @@ public final class GemEquipment implements AutoCloseable {
         if (action != 0) {
             return ack(1);
         }
-        List<SpooledMessage> pending;
-        synchronized (spool) {
-            pending = new ArrayList<>(spool);
-            spool.clear();
-        }
-        spoolOutput.execute(() -> pending.forEach(kept -> {
-            try {
-                opened.request(kept.stream(), kept.function(), kept.body());
-            } catch (RuntimeException e) {
-                // 내보내는 도중 다시 끊겼다. 남은 것을 도로 쌓아 두고 다음 기회를 기다린다.
-                keep(kept.stream(), kept.function(), kept.body());
-            }
-        }));
+        spoolOutput.execute(this::drainSpool);
         return ack(0);
+    }
+
+    /**
+     * 쌓아 둔 것을 하나씩 내보낸다. 보낸 것만 자리에서 뺀다.
+     *
+     * <p>통째로 비우고 내보내면, 아직 가지 못한 것까지 자리에서 사라져
+     * 남은 수를 물어보는 쪽이 "다 갔다"고 오해한다. 그 수를 보고 다음 판단을 하는 쪽이 있으므로
+     * 자리에 남아 있는 것이 곧 아직 전하지 못한 것이어야 한다.
+     *
+     * <p>내보내는 도중 다시 끊기면 남은 것을 그대로 두고 물러난다.
+     */
+    private void drainSpool(){
+        HsmsSession current = session;
+        while (current != null) {
+            SpooledMessage next;
+            synchronized (spool) {
+                next = spool.peekFirst();
+            }
+            if (next == null) {
+                return;
+            }
+            try {
+                current.request(next.stream(), next.function(), next.body());
+            } catch (RuntimeException e) {
+                return;
+            }
+            synchronized (spool) {
+                spool.pollFirst();
+            }
+        }
     }
 
     private HsmsReply acknowledgeCommunication(){
