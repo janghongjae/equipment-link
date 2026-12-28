@@ -5,6 +5,7 @@ import io.github.hjjang.equipmentlink.host.model.LotStatus;
 import io.github.hjjang.equipmentlink.host.model.RouteStep;
 import io.github.hjjang.equipmentlink.host.model.StepResult;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -205,7 +206,13 @@ public class TrackingService implements EquipmentFeed {
             throw new TrackingException("[TRACK] 흐름에 없는 스텝이다. lotId=%s, step=%d"
                     .formatted(lotId, lot.currentStep()));
         }
-        lots.openStep(lotId, step.stepNo(), equipmentId, chamberId, step.recipeId());
+        try {
+            lots.openStep(lotId, step.stepNo(), equipmentId, chamberId, step.recipeId());
+        } catch (DuplicateKeyException e) {
+            // 같은 Lot 을 두 곳에 태우려 한 것이다. 앞서 본 상태 검사를 지나왔더라도
+            // 바로 뒤에서 다른 지시가 먼저 자리를 잡으면 여기서 걸린다.
+            throw new TrackingException("[TRACK] 이미 어딘가에서 돌고 있는 Lot 이다. lotId=%s".formatted(lotId));
+        }
         lots.moveLot(lotId, lot.currentStep(), LotStatus.RUNNING);
         return new OpenedStep(lotId, lot.currentStep(), step.recipeId());
     }

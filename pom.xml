@@ -27,6 +27,8 @@
     <maven.compiler.parameters>true</maven.compiler.parameters>
     <spring-boot.version>3.5.0</spring-boot.version>
     <testcontainers.version>1.21.3</testcontainers.version>
+    <!-- 재는 시험은 평소 빌드에서 뺀다. 오래 걸리고, 기계 사정에 따라 결과가 흔들린다. -->
+    <excluded.test.groups>load</excluded.test.groups>
   </properties>
 
   <dependencyManagement>
@@ -70,7 +72,23 @@
           <artifactId>spring-boot-maven-plugin</artifactId>
           <version>${spring-boot.version}</version>
         </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-surefire-plugin</artifactId>
+          <configuration>
+            <excludedGroups>${excluded.test.groups}</excludedGroups>
+          </configuration>
+        </plugin>
       </plugins>
     </pluginManagement>
   </build>
+  <profiles>
+    <!-- mvn test -Pload : 재는 시험까지 함께 돌린다. -->
+    <profile>
+      <id>load</id>
+      <properties>
+        <excluded.test.groups>none</excluded.test.groups>
+      </properties>
+    </profile>
+  </profiles>
 </project>
