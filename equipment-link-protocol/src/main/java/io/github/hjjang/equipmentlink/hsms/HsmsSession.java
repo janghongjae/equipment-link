@@ -327,7 +327,9 @@ public final class HsmsSession implements AutoCloseable {
             send(reply.aborted() ? request.abortReply() : request.replyWith(reply.body()));
         } catch (RuntimeException e) {
             // 처리에 실패해도 수신은 계속돼야 한다. 요청한 쪽은 기한이 지나 스스로 접는다.
-            LOG.log(System.Logger.Level.WARNING, "[HSMS] 요청을 처리하지 못했다. request=" + request, e);
+            // 이미 닫힌 뒤라면 내보내지 못하는 것이 당연하므로 결함처럼 남기지 않는다.
+            LOG.log(closed.get() ? System.Logger.Level.DEBUG : System.Logger.Level.WARNING,
+                    "[HSMS] 요청을 처리하지 못했다. request=" + request, e);
         }
     }
 
