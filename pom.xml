@@ -15,6 +15,7 @@
   <modules>
     <module>equipment-link-protocol</module>
     <module>equipment-link-gem</module>
+    <module>equipment-link-simulator</module>
   </modules>
 
   <properties>
@@ -36,6 +37,11 @@
       <dependency>
         <groupId>io.github.hjjang</groupId>
         <artifactId>equipment-link-protocol</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.hjjang</groupId>
+        <artifactId>equipment-link-gem</artifactId>
         <version>${project.version}</version>
       </dependency>
     </dependencies>
