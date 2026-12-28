@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -48,7 +49,7 @@ public final class HsmsSession implements AutoCloseable {
     private final DataOutputStream output;
     private final int sessionId;
     private final HsmsTimers timers;
-    private final HsmsSessionListener listener;
+    private HsmsSessionListener listener;
 
     private final Object sendLock = new Object();
     private final Map<Integer, CompletableFuture<HsmsMessage>> awaiting = new ConcurrentHashMap<>();
@@ -61,11 +62,10 @@ public final class HsmsSession implements AutoCloseable {
     private volatile ScheduledFuture<?> selectWatch;
     private volatile ScheduledFuture<?> linktestSchedule;
 
-    private HsmsSession(Socket socket, int sessionId, HsmsTimers timers, HsmsSessionListener listener){
+    private HsmsSession(Socket socket, int sessionId, HsmsTimers timers){
         this.socket = socket;
         this.sessionId = sessionId;
         this.timers = timers;
-        this.listener = listener;
         try {
             this.input = new DataInputStream(socket.getInputStream());
             this.output = new DataOutputStream(socket.getOutputStream());
@@ -88,6 +88,18 @@ public final class HsmsSession implements AutoCloseable {
      * @throws HsmsException 접속하지 못했거나 Select 가 거절된 경우
      */
     public static HsmsSession connect(String host, int port, int sessionId, HsmsTimers timers, HsmsSessionListener listener){
+        return connectWith(host, port, sessionId, timers, session -> listener);
+    }
+
+    /**
+     * 세션을 먼저 만들고 그 세션을 받아 리스너를 짓는다.
+     *
+     * <p>리스너가 세션을 되짚어 써야 할 때 쓴다. 상위 계층은 요청에 답하면서
+     * 같은 연결로 다른 메시지를 내보내야 하는 경우가 많다.
+     * 리스너를 붙인 뒤에 수신을 시작하므로, 첫 메시지를 놓치는 구간이 생기지 않는다.
+     */
+    public static HsmsSession connectWith(String host, int port, int sessionId, HsmsTimers timers,
+                                          Function<HsmsSession, HsmsSessionListener> listenerFactory){
         Socket socket = new Socket();
         try {
             socket.connect(new InetSocketAddress(host, port), (int) timers.controlDeadline().toMillis());
@@ -95,7 +107,8 @@ public final class HsmsSession implements AutoCloseable {
         } catch (IOException e) {
             throw new HsmsException("[HSMS] 접속하지 못했다. %s:%d".formatted(host, port), e);
         }
-        HsmsSession session = new HsmsSession(socket, sessionId, timers, listener);
+        HsmsSession session = new HsmsSession(socket, sessionId, timers);
+        session.listener = listenerFactory.apply(session);
         session.start(false);
         try {
             session.select();
@@ -107,8 +120,10 @@ public final class HsmsSession implements AutoCloseable {
     }
 
     /** 기다리는 쪽에서 받은 연결로 세션을 연다. 상대가 Select 를 걸어 올 때까지 T7 을 건다. */
-    static HsmsSession accepted(Socket socket, int sessionId, HsmsTimers timers, HsmsSessionListener listener){
-        HsmsSession session = new HsmsSession(socket, sessionId, timers, listener);
+    static HsmsSession accepted(Socket socket, int sessionId, HsmsTimers timers,
+                                Function<HsmsSession, HsmsSessionListener> listenerFactory){
+        HsmsSession session = new HsmsSession(socket, sessionId, timers);
+        session.listener = listenerFactory.apply(session);
         session.start(true);
         return session;
     }
@@ -213,7 +228,11 @@ public final class HsmsSession implements AutoCloseable {
         awaiting.put(request.systemBytes(), pending);
         try {
             send(request);
-            return pending.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
+            HsmsMessage reply = pending.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
+            if (reply.type() == HsmsMessageType.DATA && reply.function() == 0) {
+                throw new HsmsException("[HSMS] 상대가 트랜잭션을 중단했다. request=%s".formatted(request));
+            }
+            return reply;
         } catch (TimeoutException e) {
             throw new HsmsTimeoutException(
                     "[HSMS] 기한 안에 응답이 오지 않았다. request=%s, 기한=%dms".formatted(request, deadline.toMillis()));
@@ -301,10 +320,11 @@ public final class HsmsSession implements AutoCloseable {
 
     private void handleRequest(HsmsMessage request){
         try {
-            SecsItem reply = listener.onDataMessage(request);
-            if (request.waitBit()) {
-                send(request.replyWith(reply));
+            HsmsReply reply = listener.onDataMessage(request);
+            if (!request.waitBit() || !reply.answered()) {
+                return;
             }
+            send(reply.aborted() ? request.abortReply() : request.replyWith(reply.body()));
         } catch (RuntimeException e) {
             // 처리에 실패해도 수신은 계속돼야 한다. 요청한 쪽은 기한이 지나 스스로 접는다.
             LOG.log(System.Logger.Level.WARNING, "[HSMS] 요청을 처리하지 못했다. request=" + request, e);

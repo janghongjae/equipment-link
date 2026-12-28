@@ -65,7 +65,7 @@ class HsmsSessionTest {
     @Test
     @DisplayName("Select 가 성립하면 양쪽이 SELECTED 가 된다")
     void selectEstablishesBothSides() throws Exception {
-        Link link = link(briefTimers(), request -> null, request -> null);
+        Link link = link(briefTimers(), request -> HsmsReply.none(), request -> HsmsReply.none());
 
         assertThat(link.host.state()).isEqualTo(HsmsState.SELECTED);
         assertThat(link.equipment.state()).isEqualTo(HsmsState.SELECTED);
@@ -77,7 +77,7 @@ class HsmsSessionTest {
         HsmsTimers timers = briefTimers();
         HsmsPassiveEndpoint endpoint = track(new HsmsPassiveEndpoint(0, 1, timers));
         CompletableFuture<HsmsSession> accepted =
-                CompletableFuture.supplyAsync(() -> endpoint.accept(request -> null));
+                CompletableFuture.supplyAsync(() -> endpoint.accept(request -> HsmsReply.none()));
         RawPeer raw = track(new RawPeer(new Socket("127.0.0.1", endpoint.port())));
 
         raw.write(HsmsMessage.selectRequest(1, 1));
@@ -95,8 +95,8 @@ class HsmsSessionTest {
     @DisplayName("요청을 보내면 짝이 되는 응답을 돌려받는다")
     void requestGetsReply() throws Exception {
         Link link = link(briefTimers(),
-                request -> SecsItem.ascii(request.body().asAscii() + "-ACK"),
-                request -> null);
+                request -> HsmsReply.of(SecsItem.ascii(request.body().asAscii() + "-ACK")),
+                request -> HsmsReply.none());
 
         SecsItem reply = link.host.request(1, 1, SecsItem.ascii("LOT-0001"));
 
@@ -111,8 +111,8 @@ class HsmsSessionTest {
         Link link = link(briefTimers(), request -> {
             waited.set(request.waitBit());
             arrived.countDown();
-            return SecsItem.ascii("무시된다");
-        }, request -> null);
+            return HsmsReply.of(SecsItem.ascii("IGNORED"));
+        }, request -> HsmsReply.none());
 
         link.host.post(6, 11, SecsItem.ascii("EVENT"));
 
@@ -124,8 +124,8 @@ class HsmsSessionTest {
     @DisplayName("겹쳐 흐르는 트랜잭션이 SystemBytes 로 제 짝을 찾는다")
     void concurrentTransactionsDoNotMix() throws Exception {
         Link link = link(briefTimers(),
-                request -> SecsItem.ascii("reply:" + request.body().asAscii()),
-                request -> null);
+                request -> HsmsReply.of(SecsItem.ascii("reply:" + request.body().asAscii())),
+                request -> HsmsReply.none());
 
         List<CompletableFuture<String>> answers = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
@@ -143,8 +143,8 @@ class HsmsSessionTest {
     void handlerMaySendReverseRequest() throws Exception {
         AtomicReference<HsmsSession> equipmentRef = new AtomicReference<>();
         Link link = link(briefTimers(),
-                request -> equipmentRef.get().request(1, 3, SecsItem.ascii("PING")),
-                request -> SecsItem.ascii("PONG"));
+                request -> HsmsReply.of(equipmentRef.get().request(1, 3, SecsItem.ascii("PING"))),
+                request -> HsmsReply.of(SecsItem.ascii("PONG")));
         equipmentRef.set(link.equipment);
 
         SecsItem reply = link.host.request(1, 1, SecsItem.ascii("START"));
@@ -157,8 +157,8 @@ class HsmsSessionTest {
     void replyDeadlineExpires() throws Exception {
         Link link = link(briefTimers(), request -> {
             sleep(1500);
-            return SecsItem.ascii("늦은 응답");
-        }, request -> null);
+            return HsmsReply.of(SecsItem.ascii("LATE-REPLY"));
+        }, request -> HsmsReply.none());
 
         assertThatThrownBy(() -> link.host.request(1, 1, SecsItem.ascii("LOT-0001")))
                 .isInstanceOf(HsmsTimeoutException.class)
@@ -179,8 +179,8 @@ class HsmsSessionTest {
             }
 
             @Override
-            public SecsItem onDataMessage(HsmsMessage request){
-                return null;
+            public HsmsReply onDataMessage(HsmsMessage request){
+                return HsmsReply.none();
             }
         };
         HsmsPassiveEndpoint endpoint = track(new HsmsPassiveEndpoint(0, 1, timers));
@@ -195,7 +195,7 @@ class HsmsSessionTest {
     @Test
     @DisplayName("Separate 를 받으면 연결을 닫는다")
     void separateClosesConnection() throws Exception {
-        Link link = link(briefTimers(), request -> null, request -> null);
+        Link link = link(briefTimers(), request -> HsmsReply.none(), request -> HsmsReply.none());
 
         link.host.separate();
 
@@ -209,7 +209,7 @@ class HsmsSessionTest {
         HsmsTimers timers = briefTimers();
         HsmsPassiveEndpoint endpoint = track(new HsmsPassiveEndpoint(0, 1, timers));
         CompletableFuture<HsmsSession> accepted =
-                CompletableFuture.supplyAsync(() -> endpoint.accept(request -> null));
+                CompletableFuture.supplyAsync(() -> endpoint.accept(request -> HsmsReply.none()));
         RawPeer raw = track(new RawPeer(new Socket("127.0.0.1", endpoint.port())));
 
         raw.write(HsmsMessage.data(1, 1, 1, true, 77, SecsItem.ascii("TOO-EARLY")));
@@ -231,7 +231,7 @@ class HsmsSessionTest {
         CompletableFuture<HsmsSession> accepted = CompletableFuture.supplyAsync(() -> endpoint.accept(request -> {
             received.set(request.body().asAscii());
             arrived.countDown();
-            return null;
+            return HsmsReply.none();
         }));
         RawPeer raw = track(new RawPeer(new Socket("127.0.0.1", endpoint.port())));
 
@@ -262,7 +262,7 @@ class HsmsSessionTest {
             }
         });
 
-        track(HsmsSession.connect("127.0.0.1", listening.getLocalPort(), 1, timers, request -> null));
+        track(HsmsSession.connect("127.0.0.1", listening.getLocalPort(), 1, timers, request -> HsmsReply.none()));
         RawPeer raw = track(peer.get(3, TimeUnit.SECONDS));
 
         HsmsMessage first = raw.read();
@@ -275,9 +275,31 @@ class HsmsSessionTest {
     }
 
     @Test
+    @DisplayName("상대가 Function 0 으로 중단하면 기한을 기다리지 않고 끝난다")
+    void abortedTransactionFailsImmediately() throws Exception {
+        Link link = link(briefTimers(), request -> HsmsReply.abort(), request -> HsmsReply.none());
+
+        long startedAt = System.currentTimeMillis();
+        assertThatThrownBy(() -> link.host.request(1, 1, SecsItem.ascii("LOT-0001")))
+                .isInstanceOf(HsmsException.class)
+                .hasMessageContaining("트랜잭션을 중단했다");
+
+        assertThat(System.currentTimeMillis() - startedAt).isLessThan(400);
+    }
+
+    @Test
+    @DisplayName("답하지 않기로 하면 요청한 쪽이 기한까지 기다린다")
+    void silentReplyLeavesRequesterWaiting() throws Exception {
+        Link link = link(briefTimers(), request -> HsmsReply.none(), request -> HsmsReply.none());
+
+        assertThatThrownBy(() -> link.host.request(1, 1, SecsItem.ascii("LOT-0001")))
+                .isInstanceOf(HsmsTimeoutException.class);
+    }
+
+    @Test
     @DisplayName("닫힌 세션으로는 데이터 메시지를 보낼 수 없다")
     void closedSessionRefusesData() throws Exception {
-        Link link = link(briefTimers(), request -> null, request -> null);
+        Link link = link(briefTimers(), request -> HsmsReply.none(), request -> HsmsReply.none());
 
         link.host.close();
 

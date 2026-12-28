@@ -1,7 +1,5 @@
 package io.github.hjjang.equipmentlink.hsms;
 
-import io.github.hjjang.equipmentlink.secs2.SecsItem;
-
 /**
  * 세션에서 일어난 일을 상위 계층에 알린다.
  *
@@ -20,8 +18,8 @@ public interface HsmsSessionListener {
     /**
      * 상대가 보낸 요청 메시지를 건넨다.
      *
-     * <p>돌려준 값은 응답의 본문이 된다. null 이면 머리만 있는 응답을 보낸다.
-     * 요청에 W-bit 가 없으면 돌려준 값과 무관하게 아무것도 보내지 않는다.
+     * <p>돌려준 {@link HsmsReply} 가 응답의 형태를 정한다.
+     * 요청에 W-bit 가 없으면 무엇을 돌려주든 아무것도 보내지 않는다.
      */
-    SecsItem onDataMessage(HsmsMessage request);
+    HsmsReply onDataMessage(HsmsMessage request);
 }

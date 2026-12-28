@@ -159,6 +159,17 @@ public final class HsmsMessage {
         return data(sessionId, stream(), function() + 1, false, systemBytes, replyBody);
     }
 
+    /**
+     * 트랜잭션을 중단하는 응답을 만든다.
+     *
+     * <p>Function 0 은 "이 요청은 해석했지만 짝이 되는 응답을 줄 수 없다"는 뜻이다.
+     * 상대를 기한이 다 찰 때까지 붙잡아 두지 않으려고 쓴다.
+     */
+    public HsmsMessage abortReply(){
+        requireData();
+        return data(sessionId, stream(), 0, false, systemBytes, null);
+    }
+
     private void requireData(){
         if (type != HsmsMessageType.DATA) {
             throw new HsmsException("[HSMS] 데이터 메시지가 아니다. type=%s".formatted(type));

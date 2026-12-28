@@ -3,6 +3,7 @@ package io.github.hjjang.equipmentlink.hsms;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.function.Function;
 
 /**
  * 접속을 기다리는 쪽의 진입점. 장비가 보통 이쪽을 맡는다.
@@ -34,10 +35,15 @@ public final class HsmsPassiveEndpoint implements AutoCloseable {
 
     /** 연결이 들어올 때까지 기다렸다가 세션으로 넘긴다. 상대가 Select 를 걸어오면 SELECTED 가 된다. */
     public HsmsSession accept(HsmsSessionListener listener){
+        return acceptWith(session -> listener);
+    }
+
+    /** 세션을 먼저 만들고 그 세션으로 리스너를 짓는다. 리스너가 같은 연결로 메시지를 내보내야 할 때 쓴다. */
+    public HsmsSession acceptWith(Function<HsmsSession, HsmsSessionListener> listenerFactory){
         try {
             Socket socket = listening.accept();
             socket.setTcpNoDelay(true);
-            return HsmsSession.accepted(socket, sessionId, timers, listener);
+            return HsmsSession.accepted(socket, sessionId, timers, listenerFactory);
         } catch (IOException e) {
             throw new HsmsException("[HSMS] 연결을 받지 못했다. port=%d".formatted(port()), e);
         }
