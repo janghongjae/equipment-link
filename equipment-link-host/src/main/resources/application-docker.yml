@@ -1,0 +1,16 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/fab
+    username: fab
+    password: fab
+
+equipment-link:
+  equipments:
+    - id: EQ-1
+      host: equipment-1
+      port: 5000
+      chambers: [CH1, CH2]
+    - id: EQ-2
+      host: equipment-2
+      port: 5000
+      chambers: [CH1]

@@ -48,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * @author hjjang
  */
-@SpringBootTest
+@SpringBootTest(properties = {"equipment-link.auto-connect=false", "equipment-link.auto-dispatch=false"})
 @AutoConfigureMockMvc
 @Testcontainers
 @Timeout(60)

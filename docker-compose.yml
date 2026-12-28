@@ -1,0 +1,52 @@
+# 장비 두 대와 호스트를 세워 Lot 이 흘러가는 것을 본다.
+#   docker compose up --build
+#   curl localhost:8080/api/routes/R-LOGIC/wip
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: fab
+      POSTGRES_USER: fab
+      POSTGRES_PASSWORD: fab
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fab -d fab"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # 챔버 둘을 가진 장비. 호스트가 붙어 오기를 기다린다.
+  equipment-1:
+    build: .
+    command: ["java", "-jar", "/app/simulator.jar"]
+    environment:
+      EQUIPMENT_PORT: "5000"
+      EQUIPMENT_MODEL: ETCH-200
+      EQUIPMENT_REVISION: 1.4.2
+      EQUIPMENT_CHAMBERS: CH1,CH2
+      EQUIPMENT_RECIPES: RECIPE-A:15,RECIPE-B:25
+
+  # 챔버 하나짜리. 같은 꾸러미로 구성만 달리 띄운다.
+  equipment-2:
+    build: .
+    command: ["java", "-jar", "/app/simulator.jar"]
+    environment:
+      EQUIPMENT_PORT: "5000"
+      EQUIPMENT_MODEL: ETCH-200
+      EQUIPMENT_REVISION: 1.4.2
+      EQUIPMENT_CHAMBERS: CH1
+      EQUIPMENT_RECIPES: RECIPE-A:15,RECIPE-B:25
+
+  host:
+    build: .
+    command: ["java", "-jar", "/app/host.jar"]
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      equipment-1:
+        condition: service_started
+      equipment-2:
+        condition: service_started

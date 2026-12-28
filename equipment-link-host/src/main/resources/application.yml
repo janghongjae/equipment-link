@@ -6,3 +6,11 @@ spring:
       mode: always
 server:
   port: 8080
+
+equipment-link:
+  # 기동할 때 설정에 적힌 장비에 스스로 붙는다.
+  auto-connect: true
+  # 비어 있는 챔버에 기다리는 Lot 을 스스로 채운다.
+  auto-dispatch: true
+  dispatch-interval-ms: 2000
+  equipments: []

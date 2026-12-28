@@ -22,6 +22,29 @@ Lot 하나를 장비에 태우고(Track In), 장비가 보내는 이벤트를 �
 
 ---
 
+## 돌려보기
+
+```bash
+docker compose up --build
+```
+
+PostgreSQL, 가상 장비 두 대(챔버 3개), 호스트가 함께 뜬다.
+호스트는 장비에 스스로 붙어 보고를 받을 준비를 마치고, 비어 있는 챔버에 기다리는 Lot 을 채운다.
+
+```bash
+curl localhost:8080/api/routes/R-LOGIC/wip
+# [{"stepNo":1,"stepName":"CLEAN","waiting":0,"running":3},
+#  {"stepNo":2,"stepName":"ETCH","waiting":3,"running":0}, ...]
+
+curl localhost:8080/api/lots/LOT-0001/history
+# 스텝마다 어느 장비 어느 챔버에서 언제부터 언제까지 돌았는지
+```
+
+깔려 있는 Lot 여섯 개가 세 칸짜리 흐름을 지나 모두 끝나기까지 2분 남짓 걸린다.
+장비는 같은 꾸러미로 구성만 달리해 띄운다. 챔버 수와 레시피는 환경 변수로 준다.
+
+---
+
 ## 설계 원칙
 
 1. **표준을 라이브러리 뒤에 숨기지 않는다.**
@@ -42,7 +65,7 @@ Lot 하나를 장비에 태우고(Track In), 장비가 보내는 이벤트를 �
 | `equipment-link-protocol` | E37 세션·타이머, E5 항목 인코딩/디코딩 | 완료 |
 | `equipment-link-gem` | E30 상태 모델, 통신 확립, 원격 명령, 이벤트 보고 | 완료 |
 | `equipment-link-simulator` | 가상 장비 — 레시피 실행, 챔버 병렬, 고장 주입 | 완료 |
-| `equipment-link-host` | Track In/Out, Route 진행, 이벤트 적재 | 완료 |
+| `equipment-link-host` | Track In/Out, Route 진행, 이벤트 적재, 조회 창구 | 완료 |
 
 `protocol`과 `gem`을 나눈 이유는 **"어떻게 주고받는가"와 "무엇을 주고받는가"** 가 다르기 때문이다.
 GEM을 따르지 않고 커스텀 메시지만 쓰는 장비가 실제로 많아, 이 경계가 현장 구조와 일치한다.
@@ -403,6 +426,9 @@ mvn test
 
 호스트 모듈은 Testcontainers 로 진짜 PostgreSQL 을 띄운다. Docker 가 필요하다.
 
+흉내 낸 저장소나 모의 객체를 쓰지 않는다. 부분 유일 색인, 잠금, 프로토콜 왕복처럼
+이 구현이 기대고 있는 것들은 진짜 상대가 없으면 확인할 방법이 없다.
+
 | 영역 | 확인하는 것 | 건수 |
 | --- | --- | --- |
 | SECS-II 왕복 | 자료형별 인코딩/디코딩, 경계값, 중첩·빈 항목, SML 표기 | 14 |
@@ -429,6 +455,20 @@ mvn test
 
 ---
 
+## 기술노트
+
+구현하며 걸렸던 지점을 따로 정리했다.
+
+| | |
+| --- | --- |
+| [길이 필드 하나가 메시지 전체를 어긋나게 하는 이유](docs/01-secs2-encoding.md) | 리스트 길이의 다른 뜻, 1↔3바이트 경계, 비최소 인코딩, 바이트 보존 |
+| [기한 다섯 개가 각각 다른 실패를 막는다](docs/02-hsms-timers.md) | T8을 거는 자리, SystemBytes 와 늦은 응답, 중단과 무응답의 차이 |
+| [무엇을 보고받을지 호스트가 정하는 이유](docs/03-event-reporting.md) | 3단계로 나뉜 까닭, 번호 없는 전선, 다시 뜬 호스트의 눈먼 구간 |
+| [통신이 끊긴 동안 일어난 일을 잃지 않으려면](docs/04-spooling.md) | 연결보다 오래 사는 장비, 자리 부족 처리, lease-queue 와의 비교 |
+
+
+---
+
 ## 진행
 
 | 단계 | 내용 | 상태 |
@@ -440,7 +480,7 @@ mvn test
 | 5 | 가상 장비 공정 실행 | 완료 |
 | 6 | 호스트 Track In/Out | 완료 |
 | 7 | 알람 · 스풀 · 고장 주입 | 완료 |
-| 8 | docker-compose 기동 | |
+| 8 | docker-compose 기동 · 기술노트 | 완료 |
 
 ---
 

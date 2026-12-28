@@ -2,7 +2,9 @@ package io.github.hjjang.equipmentlink.host;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -12,6 +14,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * @author hjjang
  */
 @SpringBootApplication
+@EnableConfigurationProperties(EquipmentLinkProperties.class)
+@EnableScheduling
 public class HostApplication {
 
     public static void main(String[] args){

@@ -193,6 +193,14 @@ public class LotRepository {
                 .update();
     }
 
+    /** 그 장비에서 지금 돌고 있는 챔버. 비어 있는 자리를 가리려면 이 목록의 여집합을 보면 된다. */
+    public List<String> busyChambersOn(String equipmentId){
+        return db.sql("select chamber_id from lot_history where equipment_id = :equipmentId and tracked_out is null")
+                .param("equipmentId", equipmentId)
+                .query(String.class)
+                .list();
+    }
+
     public void saveAlarm(String equipmentId, long alarmId, String text, boolean raised){
         db.sql("""
                         insert into alarm_history (equipment_id, alarm_id, alarm_text, raised)

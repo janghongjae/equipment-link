@@ -56,10 +56,20 @@
   </dependencies>
 
   <build>
+    <finalName>equipment-host</finalName>
     <plugins>
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <!-- 부모가 spring-boot-starter-parent 가 아니라 BOM 만 가져오므로 직접 묶는다. -->
+            <id>package-runnable</id>
+            <goals>
+              <goal>repackage</goal>
+            </goals>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
