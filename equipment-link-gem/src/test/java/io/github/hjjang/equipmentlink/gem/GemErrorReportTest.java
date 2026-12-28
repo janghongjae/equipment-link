@@ -138,14 +138,13 @@ class GemErrorReportTest {
     private HsmsSession linkRawHost(List<HsmsMessage> reports, CountDownLatch reported) throws Exception {
         HsmsTimers timers = briefTimers();
         HsmsPassiveEndpoint endpoint = track(new HsmsPassiveEndpoint(0, 1, timers));
-        CompletableFuture<GemEquipment> accepted = CompletableFuture.supplyAsync(() ->
-                GemEquipment.accept(endpoint, new GemIdentity("ETCH-200", "1.4.2")));
+        GemEquipment equipment = track(GemEquipment.listenOn(endpoint, new GemIdentity("ETCH-200", "1.4.2")));
         HsmsSession raw = track(HsmsSession.connect("127.0.0.1", endpoint.port(), 1, timers, request -> {
             reports.add(request);
             reported.countDown();
             return HsmsReply.none();
         }));
-        track(accepted.get(5, TimeUnit.SECONDS));
+        assertThat(equipment.awaitConnection(Duration.ofSeconds(5))).isTrue();
         return raw;
     }
 }

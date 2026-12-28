@@ -8,6 +8,7 @@ import io.github.hjjang.equipmentlink.gem.GemVariable;
 import io.github.hjjang.equipmentlink.hsms.HsmsPassiveEndpoint;
 import io.github.hjjang.equipmentlink.secs2.SecsItem;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,7 @@ public final class VirtualEquipment implements AutoCloseable {
     private final Object reportLock = new Object();
 
     private volatile ProcessSnapshot reporting = ProcessSnapshot.empty();
+    private volatile Duration commandDelay = Duration.ZERO;
 
     private VirtualEquipment(HsmsPassiveEndpoint endpoint, GemIdentity identity, List<String> chamberNames){
         chamberNames.forEach(name -> chambers.put(name, new ProcessChamber(name)));
@@ -49,14 +51,19 @@ public final class VirtualEquipment implements AutoCloseable {
             thread.setDaemon(true);
             return thread;
         });
-        this.equipment = GemEquipment.accept(endpoint, identity);
+        this.equipment = GemEquipment.listenOn(endpoint, identity);
         declareCapabilities();
         equipment.onCommand(this::performCommand);
     }
 
-    /** 접속을 기다렸다가 연결이 서면 공정을 받을 준비를 마친다. */
-    public static VirtualEquipment accept(HsmsPassiveEndpoint endpoint, GemIdentity identity, List<String> chamberNames){
+    /** 연결을 기다리기 시작한다. 호스트가 끊겨도 공정은 계속 돌아간다. */
+    public static VirtualEquipment listenOn(HsmsPassiveEndpoint endpoint, GemIdentity identity,
+                                            List<String> chamberNames){
         return new VirtualEquipment(endpoint, identity, chamberNames);
+    }
+
+    public boolean awaitConnection(Duration within){
+        return equipment.awaitConnection(within);
     }
 
     /** 장비에 레시피를 적재한다. 적재되지 않은 레시피는 걸 수 없다. */
@@ -96,6 +103,9 @@ public final class VirtualEquipment implements AutoCloseable {
         equipment.declareEvent(EquipmentCatalog.PROCESSING_STARTED);
         equipment.declareEvent(EquipmentCatalog.PROCESSING_COMPLETED);
         equipment.declareEvent(EquipmentCatalog.PROCESSING_STOPPED);
+
+        equipment.declareAlarm(EquipmentCatalog.CHAMBER_OVER_TEMPERATURE, "Chamber temperature out of range");
+        equipment.declareAlarm(EquipmentCatalog.VACUUM_LOST, "Vacuum lost");
     }
 
     private int runningChambers(){
@@ -104,7 +114,40 @@ public final class VirtualEquipment implements AutoCloseable {
                 .count();
     }
 
+    /**
+     * 호스트 명령에 답하기까지 일부러 늦춘다. 호스트가 기한을 어떻게 다루는지 보려는 것이다.
+     *
+     * <p>실제 장비는 챔버가 바쁘거나 레시피를 읽어 들이느라 느려진다.
+     * 그 구간에서 호스트가 어떻게 처신하는지는 붙여 보기 전에는 알 수 없다.
+     */
+    public void delayCommands(Duration delay){
+        this.commandDelay = delay;
+    }
+
+    /** 이상이 걸린 상황을 만든다. */
+    public void raiseAlarm(long alarmId){
+        equipment.raiseAlarm(alarmId);
+    }
+
+    public void clearAlarm(long alarmId){
+        equipment.clearAlarm(alarmId);
+    }
+
+    /** 통신이 끊긴 상황을 만든다. 공정은 계속 돌고, 그동안의 보고는 쌓인다. */
+    public void dropConnection(){
+        equipment.disconnect();
+    }
+
+    public int spoolCount(){
+        return equipment.spoolCount();
+    }
+
+    public int discardedCount(){
+        return equipment.discardedCount();
+    }
+
     private GemCommandAck performCommand(String command, Map<String, String> parameters){
+        pauseIfDelayed();
         return switch (command) {
             case "PP-SELECT" -> selectRecipe(parameters);
             case "START" -> startLot(parameters);
@@ -163,6 +206,18 @@ public final class VirtualEquipment implements AutoCloseable {
         ProcessSnapshot completed = ProcessSnapshot.of(chamber);
         chamber.release();
         report(EquipmentCatalog.PROCESSING_COMPLETED, completed);
+    }
+
+    private void pauseIfDelayed(){
+        Duration delay = commandDelay;
+        if (delay.isZero()) {
+            return;
+        }
+        try {
+            Thread.sleep(delay.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private void report(long eventId, ProcessSnapshot snapshot){

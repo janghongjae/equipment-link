@@ -22,7 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * @author hjjang
  */
 @Service
-public class TrackingService {
+public class TrackingService implements EquipmentFeed {
 
     @Autowired
     private LotRepository lots;
@@ -72,7 +72,8 @@ public class TrackingService {
      * <p>받은 사실은 먼저 따로 남긴다. 뒤이은 처리가 실패하더라도 무엇이 왔었는지는 잃지 않아야
      * 나중에 되짚을 수 있다.
      */
-    public void onEquipmentEvent(EquipmentEvent event){
+    @Override
+    public void onEvent(EquipmentEvent event){
         transactions.executeWithoutResult(status -> lots.saveEventReport(
                 event.equipmentId(), event.eventId(), event.chamberId(), event.lotId(), event.raw()));
         switch (event.kind()) {
@@ -81,6 +82,28 @@ public class TrackingService {
             default -> {
             }
         }
+    }
+
+    /**
+     * 장비에 이상이 걸리면 그 장비에서 돌던 Lot 을 그 자리에 멈춰 세운다.
+     *
+     * <p>이력은 닫지 않는다. Lot 은 아직 챔버 안에 있고, 꺼내지도 끝내지도 않은 상태다.
+     * 무엇을 할지는 사람이 정한다.
+     */
+    @Override
+    public void onAlarm(EquipmentAlarm alarm){
+        transactions.executeWithoutResult(status -> {
+            lots.saveAlarm(alarm.equipmentId(), alarm.alarmId(), alarm.text(), alarm.raised());
+            if (!alarm.raised()) {
+                return;
+            }
+            for (String lotId : lots.runningLotsOn(alarm.equipmentId())) {
+                Lot held = lots.findLot(lotId);
+                if (held != null) {
+                    lots.moveLot(lotId, held.currentStep(), LotStatus.HOLD);
+                }
+            }
+        });
     }
 
     private OpenedStep openStep(String lotId, String equipmentId, String chamberId){

@@ -55,3 +55,15 @@ create table if not exists event_report (
 );
 
 create index if not exists event_report_lot_idx on event_report (lot_id, received_at);
+
+-- 장비가 알려 온 이상. 걸림과 풀림이 각각 한 줄로 남아, 나중에 멈춰 선 구간을 되짚을 수 있다.
+create table if not exists alarm_history (
+    alarm_seq    bigserial    primary key,
+    equipment_id varchar(32)  not null,
+    alarm_id     bigint       not null,
+    alarm_text   varchar(200) not null,
+    raised       boolean      not null,
+    occurred_at  timestamptz  not null default now()
+);
+
+create index if not exists alarm_history_equipment_idx on alarm_history (equipment_id, occurred_at);

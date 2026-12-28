@@ -6,8 +6,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 
 import java.time.Duration;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 /**
  * 호스트와 장비를 실제 연결로 마주 세우는 시험 바탕.
@@ -31,13 +29,14 @@ abstract class AbstractGemLinkTest {
     }
 
     @BeforeEach
-    void link() throws Exception {
+    void link(){
         HsmsTimers timers = briefTimers();
         endpoint = new HsmsPassiveEndpoint(0, 1, timers);
-        CompletableFuture<GemEquipment> accepted =
-                CompletableFuture.supplyAsync(() -> GemEquipment.accept(endpoint, EQUIPMENT_IDENTITY));
+        equipment = GemEquipment.listenOn(endpoint, EQUIPMENT_IDENTITY);
         host = GemHost.connect("127.0.0.1", endpoint.port(), 1, timers, HOST_IDENTITY);
-        equipment = accepted.get(5, TimeUnit.SECONDS);
+        if (!equipment.awaitConnection(Duration.ofSeconds(5))) {
+            throw new IllegalStateException("장비가 연결을 받지 못했다");
+        }
     }
 
     @AfterEach

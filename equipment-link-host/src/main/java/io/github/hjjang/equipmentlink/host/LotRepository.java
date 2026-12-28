@@ -193,6 +193,33 @@ public class LotRepository {
                 .update();
     }
 
+    public void saveAlarm(String equipmentId, long alarmId, String text, boolean raised){
+        db.sql("""
+                        insert into alarm_history (equipment_id, alarm_id, alarm_text, raised)
+                        values (:equipmentId, :alarmId, :text, :raised)
+                        """)
+                .param("equipmentId", equipmentId)
+                .param("alarmId", alarmId)
+                .param("text", text)
+                .param("raised", raised)
+                .update();
+    }
+
+    /** 그 장비에서 지금 돌고 있는 Lot. 닫히지 않은 이력이 곧 진행 중이라는 뜻이다. */
+    public List<String> runningLotsOn(String equipmentId){
+        return db.sql("select lot_id from lot_history where equipment_id = :equipmentId and tracked_out is null")
+                .param("equipmentId", equipmentId)
+                .query(String.class)
+                .list();
+    }
+
+    public int countAlarms(String equipmentId){
+        return db.sql("select count(*) from alarm_history where equipment_id = :equipmentId")
+                .param("equipmentId", equipmentId)
+                .query(Integer.class)
+                .single();
+    }
+
     public int countEventReports(String lotId){
         return db.sql("select count(*) from event_report where lot_id = :lotId")
                 .param("lotId", lotId)

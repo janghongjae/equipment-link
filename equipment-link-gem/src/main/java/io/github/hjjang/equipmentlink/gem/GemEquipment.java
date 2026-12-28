@@ -4,39 +4,49 @@ import io.github.hjjang.equipmentlink.hsms.HsmsMessage;
 import io.github.hjjang.equipmentlink.hsms.HsmsPassiveEndpoint;
 import io.github.hjjang.equipmentlink.hsms.HsmsReply;
 import io.github.hjjang.equipmentlink.hsms.HsmsSession;
+import io.github.hjjang.equipmentlink.hsms.HsmsSessionListener;
+import io.github.hjjang.equipmentlink.hsms.HsmsState;
 import io.github.hjjang.equipmentlink.secs2.SecsItem;
 
+import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 장비 쪽 GEM 구현. 호스트가 거는 요청에 답하고 자신의 상태와 보고 설정을 관리한다.
  *
- * <p>맡는 일은 넷이다. 통신을 확립하고, 누가 장비를 모는지(제어 상태)를 지키고,
- * 호스트가 정의한 대로 이벤트를 보고하고, 해석할 수 없는 메시지에는 사유를 알린다.
+ * <p>장비는 연결보다 오래 산다. 호스트가 끊겨도 공정은 계속 돌아가고, 그동안 일어난 일은
+ * 사라지지 않아야 한다. 그래서 연결을 기다리는 일을 되풀이하고, 보낼 수 없는 보고는 쌓아 둔다.
+ * 호스트가 돌아와 달라고 하면 그때 내보낸다.
  *
- * <p>제어 상태를 지키는 것이 특히 중요하다. 호스트 명령을 아무 때나 받으면
- * 현장에서 장비를 직접 조작하는 사람과 충돌한다. 그래서 ONLINE/REMOTE 가 아니면
- * 명령을 처리기까지 내리지 않고 GEM 계층에서 돌려보낸다.
- *
- * <p>무엇을 보고할지는 장비가 정하지 않는다. 호스트마다 필요한 값이 달라서,
- * 리포트 구성과 이벤트 연결을 모두 호스트가 런타임에 내려 준다.
- * 장비는 자기가 내놓을 수 있는 변수와 일어날 수 있는 이벤트만 미리 밝혀 둔다.
+ * <p>설정은 연결을 넘어 남는다. 리포트 정의와 이벤트 연결은 장비가 들고 있는 것이지
+ * 연결에 딸린 것이 아니다. 다만 통신 확립은 연결마다 다시 해야 한다.
+ * 상대가 전과 같은 호스트라는 보장이 없기 때문이다.
  *
  * @author hjjang
  */
 public final class GemEquipment implements AutoCloseable {
 
+    private static final System.Logger LOG = System.getLogger(GemEquipment.class.getName());
+
+    private final HsmsPassiveEndpoint endpoint;
     private final GemIdentity identity;
-    private final HsmsSession session;
+    private final int spoolCapacity;
+
     private final AtomicReference<GemCommunicationState> communication =
             new AtomicReference<>(GemCommunicationState.NOT_COMMUNICATING);
     private final AtomicReference<GemControlState> control =
@@ -47,20 +57,102 @@ public final class GemEquipment implements AutoCloseable {
     private final Map<Long, List<Long>> reports = new ConcurrentHashMap<>();
     private final Map<Long, List<Long>> eventLinks = new ConcurrentHashMap<>();
     private final Set<Long> enabledEvents = ConcurrentHashMap.newKeySet();
-    private final AtomicInteger dataIdSeed = new AtomicInteger(1);
 
+    private final Map<Long, String> alarms = new ConcurrentHashMap<>();
+    private final Set<Long> enabledAlarms = ConcurrentHashMap.newKeySet();
+    private final Set<Long> raisedAlarms = ConcurrentHashMap.newKeySet();
+
+    private final Deque<SpooledMessage> spool = new ArrayDeque<>();
+    private final AtomicInteger discarded = new AtomicInteger();
+    private final AtomicInteger dataIdSeed = new AtomicInteger(1);
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final ExecutorService spoolOutput;
+
+    private volatile HsmsSession session;
     private volatile GemControlState onlineChoice = GemControlState.ONLINE_REMOTE;
     private volatile GemCommandHandler commandHandler = (command, parameters) -> GemCommandAck.UNKNOWN_COMMAND;
 
-    private GemEquipment(HsmsPassiveEndpoint endpoint, GemIdentity identity){
+    private GemEquipment(HsmsPassiveEndpoint endpoint, GemIdentity identity, int spoolCapacity){
+        this.endpoint = endpoint;
         this.identity = identity;
-        // 세션을 먼저 받아 그 세션으로 수신 경로를 짓는다. 필드에 담기기 전에 첫 메시지가 와도 안전하다.
-        this.session = endpoint.acceptWith(opened -> request -> receive(opened, request));
+        this.spoolCapacity = spoolCapacity;
+        this.spoolOutput = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "gem-spool-output");
+            thread.setDaemon(true);
+            return thread;
+        });
+        Thread acceptor = new Thread(this::acceptLoop, "gem-acceptor");
+        acceptor.setDaemon(true);
+        acceptor.start();
     }
 
-    /** 접속을 기다렸다가 연결이 서면 그 위에 GEM 계층을 얹는다. */
-    public static GemEquipment accept(HsmsPassiveEndpoint endpoint, GemIdentity identity){
-        return new GemEquipment(endpoint, identity);
+    /** 연결을 기다리기 시작한다. 끊기면 다시 기다린다. */
+    public static GemEquipment listenOn(HsmsPassiveEndpoint endpoint, GemIdentity identity){
+        return new GemEquipment(endpoint, identity, 100);
+    }
+
+    /** @param spoolCapacity 통신이 끊긴 동안 쌓아 둘 수 있는 보고의 수 */
+    public static GemEquipment listenOn(HsmsPassiveEndpoint endpoint, GemIdentity identity, int spoolCapacity){
+        return new GemEquipment(endpoint, identity, spoolCapacity);
+    }
+
+    /** 호스트가 붙어 메시지를 주고받을 수 있게 될 때까지 기다린다. */
+    public boolean awaitConnection(Duration within){
+        long deadline = System.currentTimeMillis() + within.toMillis();
+        while (System.currentTimeMillis() < deadline) {
+            HsmsSession current = session;
+            if (current != null && current.state() == HsmsState.SELECTED) {
+                return true;
+            }
+            sleep();
+        }
+        return false;
+    }
+
+    private void acceptLoop(){
+        while (!closed.get()) {
+            CountDownLatch ended = new CountDownLatch(1);
+            try {
+                session = endpoint.acceptWith(opened -> new ConnectionHandler(opened, ended));
+                // 연결이 새로 서면 통신은 다시 확립해야 한다. 상대가 전과 같은 호스트라는 보장이 없다.
+                communication.compareAndSet(GemCommunicationState.COMMUNICATING,
+                        GemCommunicationState.NOT_COMMUNICATING);
+                ended.await();
+                session = null;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (RuntimeException e) {
+                if (closed.get()) {
+                    return;
+                }
+                LOG.log(System.Logger.Level.DEBUG, "[GEM] 연결을 받지 못했다. reason=" + e);
+            }
+        }
+    }
+
+    /** 한 연결의 수명 동안 메시지를 받고, 끊기면 다음 연결을 기다리도록 알린다. */
+    private final class ConnectionHandler implements HsmsSessionListener {
+
+        private final HsmsSession opened;
+        private final CountDownLatch ended;
+
+        private ConnectionHandler(HsmsSession opened, CountDownLatch ended){
+            this.opened = opened;
+            this.ended = ended;
+        }
+
+        @Override
+        public HsmsReply onDataMessage(HsmsMessage request){
+            return receive(opened, request);
+        }
+
+        @Override
+        public void onStateChanged(HsmsState previous, HsmsState current){
+            if (current == HsmsState.NOT_CONNECTED) {
+                ended.countDown();
+            }
+        }
     }
 
     public GemCommunicationState communicationState(){
@@ -78,6 +170,14 @@ public final class GemEquipment implements AutoCloseable {
 
     public void enableCommunication(){
         communication.compareAndSet(GemCommunicationState.DISABLED, GemCommunicationState.NOT_COMMUNICATING);
+    }
+
+    /** 지금 붙어 있는 연결을 끊는다. 장비는 계속 기다리고, 그동안 일어난 일은 쌓아 둔다. */
+    public void disconnect(){
+        HsmsSession current = session;
+        if (current != null) {
+            current.close();
+        }
     }
 
     /** 장비 조작 패널에서 원격을 고른 상황. 온라인이면 지금 상태도 함께 바뀐다. */
@@ -106,13 +206,29 @@ public final class GemEquipment implements AutoCloseable {
         declaredEvents.add(eventId);
     }
 
+    /** 이 장비가 낼 수 있는 이상을 밝힌다. 설명은 사람이 읽을 것이라 장비가 붙여 보낸다. */
+    public void declareAlarm(long alarmId, String text){
+        alarms.put(alarmId, text);
+        enabledAlarms.add(alarmId);
+    }
+
+    /** 쌓아 둔 보고의 수. 통신이 끊긴 동안 얼마나 밀렸는지를 나타낸다. */
+    public int spoolCount(){
+        synchronized (spool) {
+            return spool.size();
+        }
+    }
+
+    /** 자리가 모자라 버린 보고의 수. 0이 아니면 그 구간의 기록에 구멍이 있다는 뜻이다. */
+    public int discardedCount(){
+        return discarded.get();
+    }
+
     /**
      * 이벤트가 일어났음을 호스트에 알린다.
      *
      * <p>활성화되지 않았거나 연결된 리포트가 없으면 아무것도 보내지 않는다.
-     * 호스트가 받겠다고 한 것만 보내는 것이 이 체계의 요점이다.
-     *
-     * <p>값은 지금 이 순간 변수에서 읽는다. 호스트의 응답(S6F12)까지 기다린다.
+     * 보낼 수 없는 상황이면 쌓아 둔다. 값은 쌓아 둘 때가 아니라 지금 읽는다.
      */
     public void reportEvent(long eventId){
         if (!enabledEvents.contains(eventId)) {
@@ -130,10 +246,68 @@ public final class GemEquipment implements AutoCloseable {
             }
             bundles.add(SecsItem.list(SecsItem.u4(reportId), SecsItem.list(values)));
         }
-        session.request(6, 11, SecsItem.list(
-                SecsItem.u4(dataIdSeed.getAndIncrement()),
-                SecsItem.u4(eventId),
+        send(6, 11, SecsItem.list(SecsItem.u4(dataIdSeed.getAndIncrement()), SecsItem.u4(eventId),
                 SecsItem.list(bundles)));
+    }
+
+    /** 이상이 걸렸음을 알린다. 같은 이상을 두 번 걸지는 않는다. */
+    public void raiseAlarm(long alarmId){
+        if (!alarms.containsKey(alarmId) || !raisedAlarms.add(alarmId)) {
+            return;
+        }
+        sendAlarm(alarmId, true);
+    }
+
+    /** 이상이 풀렸음을 알린다. */
+    public void clearAlarm(long alarmId){
+        if (!raisedAlarms.remove(alarmId)) {
+            return;
+        }
+        sendAlarm(alarmId, false);
+    }
+
+    private void sendAlarm(long alarmId, boolean raised){
+        if (!enabledAlarms.contains(alarmId)) {
+            return;
+        }
+        // ALCD 의 최상위 비트가 걸림과 풀림을 가른다. 나머지 비트는 이상의 갈래를 나타낸다.
+        send(5, 1, SecsItem.list(SecsItem.binary((byte) (raised ? 0x80 : 0x00)),
+                SecsItem.u4(alarmId), SecsItem.ascii(alarms.get(alarmId))));
+    }
+
+    /**
+     * 호스트에 보낸다. 보낼 수 없으면 쌓아 둔다.
+     *
+     * <p>통신이 서 있지 않거나 보내다 실패하는 것은 장애가 아니라 늘 있는 일이다.
+     * 여기서 던지면 공정을 돌리던 쪽이 그 사정까지 떠안아야 한다.
+     */
+    private void send(int stream, int function, SecsItem body){
+        HsmsSession current = session;
+        if (current == null || communication.get() != GemCommunicationState.COMMUNICATING) {
+            keep(stream, function, body);
+            return;
+        }
+        try {
+            current.request(stream, function, body);
+        } catch (RuntimeException e) {
+            keep(stream, function, body);
+        }
+    }
+
+    /**
+     * 자리가 모자라면 오래된 것부터 버린다.
+     *
+     * <p>최근 것을 버리면 호스트가 돌아왔을 때 가장 쓸모 있는 정보를 잃는다.
+     * 버린 수는 세어 둔다. 기록에 구멍이 났다는 사실 자체는 알려야 하기 때문이다.
+     */
+    private void keep(int stream, int function, SecsItem body){
+        synchronized (spool) {
+            if (spool.size() >= spoolCapacity) {
+                spool.removeFirst();
+                discarded.incrementAndGet();
+            }
+            spool.addLast(new SpooledMessage(stream, function, body));
+        }
     }
 
     /** 정의에 없는 변수는 빈 항목으로 돌려준다. 표준이 정한 "값 없음"의 표현이다. */
@@ -146,6 +320,8 @@ public final class GemEquipment implements AutoCloseable {
         return switch (request.stream()) {
             case 1 -> receiveStatusRequest(opened, request);
             case 2 -> receiveControlRequest(opened, request);
+            case 5 -> receiveAlarmRequest(opened, request);
+            case 6 -> receiveSpoolRequest(opened, request);
             default -> reportUnrecognized(opened, request, 3);
         };
     }
@@ -183,6 +359,68 @@ public final class GemEquipment implements AutoCloseable {
             case 41 -> HsmsReply.of(performRemoteCommand(request.body()));
             default -> reportUnrecognized(opened, request, 5);
         };
+    }
+
+    private HsmsReply receiveAlarmRequest(HsmsSession opened, HsmsMessage request){
+        // S5F3 이상 보고를 켜고 끈다
+        if (request.function() != 3) {
+            return reportUnrecognized(opened, request, 5);
+        }
+        boolean turningOn = (request.body().item(0).asBytes()[0] & 0x80) != 0;
+        long alarmId = request.body().item(1).asLong(0);
+        if (alarmId == 0) {
+            if (turningOn) {
+                enabledAlarms.addAll(alarms.keySet());
+            } else {
+                enabledAlarms.clear();
+            }
+            return ack(0);
+        }
+        if (!alarms.containsKey(alarmId)) {
+            return ack(1);
+        }
+        if (turningOn) {
+            enabledAlarms.add(alarmId);
+        } else {
+            enabledAlarms.remove(alarmId);
+        }
+        return ack(0);
+    }
+
+    /**
+     * 쌓아 둔 것을 달라는 요청(S6F23).
+     *
+     * <p>응답을 먼저 돌려주고 나서 내보낸다. 받아들였다는 사실과 실제로 내보내는 일은 별개이고,
+     * 쌓인 양에 따라 내보내는 데 오래 걸릴 수 있다.
+     */
+    private HsmsReply receiveSpoolRequest(HsmsSession opened, HsmsMessage request){
+        if (request.function() != 23) {
+            return reportUnrecognized(opened, request, 5);
+        }
+        long action = request.body().asLong(0);
+        if (action == 1) {
+            synchronized (spool) {
+                spool.clear();
+            }
+            return ack(0);
+        }
+        if (action != 0) {
+            return ack(1);
+        }
+        List<SpooledMessage> pending;
+        synchronized (spool) {
+            pending = new ArrayList<>(spool);
+            spool.clear();
+        }
+        spoolOutput.execute(() -> pending.forEach(kept -> {
+            try {
+                opened.request(kept.stream(), kept.function(), kept.body());
+            } catch (RuntimeException e) {
+                // 내보내는 도중 다시 끊겼다. 남은 것을 도로 쌓아 두고 다음 기회를 기다린다.
+                keep(kept.stream(), kept.function(), kept.body());
+            }
+        }));
+        return ack(0);
     }
 
     private HsmsReply acknowledgeCommunication(){
@@ -390,8 +628,25 @@ public final class GemEquipment implements AutoCloseable {
         return HsmsReply.abort();
     }
 
+    private void sleep(){
+        try {
+            Thread.sleep(10);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     @Override
     public void close(){
-        session.close();
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        spoolOutput.shutdownNow();
+        disconnect();
+        endpoint.close();
+    }
+
+    /** 내보내지 못해 쌓아 둔 메시지 하나. 값은 쌓을 때 이미 굳어 있다. */
+    private record SpooledMessage(int stream, int function, SecsItem body) {
     }
 }

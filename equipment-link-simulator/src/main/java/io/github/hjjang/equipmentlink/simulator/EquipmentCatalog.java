@@ -28,6 +28,10 @@ public final class EquipmentCatalog {
     public static final long PROCESSING_COMPLETED = 5003;
     public static final long PROCESSING_STOPPED = 5004;
 
+    /** 이 장비가 낼 수 있는 이상. */
+    public static final long CHAMBER_OVER_TEMPERATURE = 7001;
+    public static final long VACUUM_LOST = 7002;
+
     private EquipmentCatalog(){
     }
 }

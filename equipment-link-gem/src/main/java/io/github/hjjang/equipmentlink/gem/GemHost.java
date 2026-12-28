@@ -42,6 +42,8 @@ public final class GemHost implements AutoCloseable {
     };
     private volatile Consumer<GemEventReport> eventListener = event -> {
     };
+    private volatile Consumer<GemAlarm> alarmListener = alarm -> {
+    };
 
     private GemHost(String host, int port, int sessionId, HsmsTimers timers, GemIdentity identity){
         this.identity = identity;
@@ -68,6 +70,11 @@ public final class GemHost implements AutoCloseable {
     /** 이벤트 보고를 받을 자리. 수신 처리 차례를 지키려 한 번에 하나씩 불린다. */
     public void onEvent(Consumer<GemEventReport> listener){
         this.eventListener = listener;
+    }
+
+    /** 이상 보고를 받을 자리. */
+    public void onAlarm(Consumer<GemAlarm> listener){
+        this.alarmListener = listener;
     }
 
     /**
@@ -201,6 +208,41 @@ public final class GemHost implements AutoCloseable {
         requireAccepted(reply, turningOn ? "이벤트 켜기" : "이벤트 끄기", "ERACK");
     }
 
+    /**
+     * 이상 보고를 켠다.
+     *
+     * @param alarmId 0을 주면 장비가 낼 수 있는 모든 이상이 대상이다.
+     */
+    public void enableAlarms(long alarmId){
+        switchAlarms(true, alarmId);
+    }
+
+    public void disableAlarms(long alarmId){
+        switchAlarms(false, alarmId);
+    }
+
+    private void switchAlarms(boolean turningOn, long alarmId){
+        // ALED 의 최상위 비트가 켜고 끄기를 가른다.
+        SecsItem reply = session.request(5, 3, SecsItem.list(
+                SecsItem.binary((byte) (turningOn ? 0x80 : 0x00)), SecsItem.u4(alarmId)));
+        requireAccepted(reply, turningOn ? "이상 보고 켜기" : "이상 보고 끄기", "ACKC5");
+    }
+
+    /**
+     * 통신이 끊긴 동안 장비가 쌓아 둔 보고를 달라고 한다.
+     *
+     * <p>받아들였다는 응답이 먼저 오고, 쌓인 것은 그 뒤에 차례로 올라온다.
+     * 쌓인 양에 따라 다 올라오기까지 시간이 걸린다.
+     */
+    public void requestSpooledData(){
+        requireAccepted(session.request(6, 23, SecsItem.u1(0)), "쌓아 둔 보고 요청", "RSDA");
+    }
+
+    /** 쌓아 둔 것을 받지 않고 버리라고 한다. 오래된 보고가 쓸모없어진 경우다. */
+    public void purgeSpooledData(){
+        requireAccepted(session.request(6, 23, SecsItem.u1(1)), "쌓아 둔 보고 버리기", "RSDA");
+    }
+
     /** 변수의 현재 값을 묻는다. 장비가 모르는 변수 자리에는 빈 항목이 온다. */
     public List<SecsItem> readVariables(List<Long> variableIds){
         List<SecsItem> requested = new ArrayList<>();
@@ -242,6 +284,7 @@ public final class GemHost implements AutoCloseable {
     private HsmsReply receive(HsmsMessage request){
         return switch (request.stream()) {
             case 1 -> receiveStatusRequest(request);
+            case 5 -> receiveAlarmReport(request);
             case 6 -> receiveEventReport(request);
             // S9 계열은 장비가 알려 오는 해석 실패다. 응답을 요구하지 않는다.
             case 9 -> {
@@ -264,6 +307,17 @@ public final class GemHost implements AutoCloseable {
             }
             default -> HsmsReply.abort();
         };
+    }
+
+    private HsmsReply receiveAlarmReport(HsmsMessage request){
+        // S5F1 이상 보고
+        if (request.function() != 1) {
+            return HsmsReply.abort();
+        }
+        boolean raised = (request.body().item(0).asBytes()[0] & 0x80) != 0;
+        alarmListener.accept(new GemAlarm(request.body().item(1).asLong(0),
+                request.body().item(2).asAscii(), raised));
+        return HsmsReply.of(SecsItem.binary((byte) 0));
     }
 
     private HsmsReply receiveEventReport(HsmsMessage request){

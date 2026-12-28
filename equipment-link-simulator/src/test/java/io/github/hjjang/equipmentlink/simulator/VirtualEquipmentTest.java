@@ -54,10 +54,9 @@ class VirtualEquipmentTest {
         HsmsTimers timers = new HsmsTimers(Duration.ofSeconds(5), Duration.ofMillis(100), Duration.ofSeconds(2),
                 Duration.ofSeconds(5), Duration.ofSeconds(2), Duration.ofSeconds(30));
         endpoint = new HsmsPassiveEndpoint(0, 1, timers);
-        CompletableFuture<VirtualEquipment> accepted = CompletableFuture.supplyAsync(() ->
-                VirtualEquipment.accept(endpoint, new GemIdentity("ETCH-200", "1.4.2"), List.of("CH1", "CH2")));
+        equipment = VirtualEquipment.listenOn(endpoint, new GemIdentity("ETCH-200", "1.4.2"), List.of("CH1", "CH2"));
         host = GemHost.connect("127.0.0.1", endpoint.port(), 1, timers, new GemIdentity("FAB-HOST", "3.0.0"));
-        equipment = accepted.get(5, TimeUnit.SECONDS);
+        assertThat(equipment.awaitConnection(Duration.ofSeconds(5))).isTrue();
 
         equipment.loadRecipe(new ProcessRecipe("RECIPE-A", Duration.ofMillis(300)));
         equipment.loadRecipe(new ProcessRecipe("RECIPE-LONG", Duration.ofSeconds(10)));

@@ -1,5 +1,6 @@
 package io.github.hjjang.equipmentlink.host;
 
+import io.github.hjjang.equipmentlink.gem.GemAlarm;
 import io.github.hjjang.equipmentlink.gem.GemCommandAck;
 import io.github.hjjang.equipmentlink.gem.GemEventReport;
 import io.github.hjjang.equipmentlink.gem.GemHost;
@@ -10,7 +11,6 @@ import io.github.hjjang.equipmentlink.secs2.SecsItem;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
 
 /**
  * 장비 한 대와 맞닿은 자리. 번호로 오가는 것을 호스트의 말로 옮긴다.
@@ -30,21 +30,24 @@ public final class EquipmentLink implements AutoCloseable {
     private final GemHost gem;
 
     private EquipmentLink(String equipmentId, String address, int port, EquipmentProfile profile,
-                          HsmsTimers timers, Consumer<EquipmentEvent> sink){
+                          HsmsTimers timers, EquipmentFeed feed){
         this.equipmentId = equipmentId;
         this.profile = profile;
         this.gem = GemHost.connect(address, port, 1, timers, new GemIdentity("FAB-HOST", "1.0.0"));
-        gem.onEvent(report -> sink.accept(translate(report)));
+        gem.onEvent(report -> feed.onEvent(translate(report)));
+        gem.onAlarm(alarm -> feed.onAlarm(translate(alarm)));
     }
 
     /** 장비에 붙어 보고를 받을 준비까지 마친다. */
     public static EquipmentLink open(String equipmentId, String address, int port, EquipmentProfile profile,
-                                     HsmsTimers timers, Consumer<EquipmentEvent> sink){
-        EquipmentLink link = new EquipmentLink(equipmentId, address, port, profile, timers, sink);
+                                     HsmsTimers timers, EquipmentFeed feed){
+        EquipmentLink link = new EquipmentLink(equipmentId, address, port, profile, timers, feed);
         try {
             link.gem.establishCommunication(Duration.ofSeconds(30));
             link.gem.requestOnline();
             link.defineReporting();
+            // 어떤 이상을 받을지 고르지 않는다. 호스트가 모르는 이상일수록 받아 둬야 한다.
+            link.gem.enableAlarms(0);
         } catch (RuntimeException e) {
             link.close();
             throw e;
@@ -60,8 +63,13 @@ public final class EquipmentLink implements AutoCloseable {
      * 공정 한 건을 좇는 데 필요한 값을 한 묶음으로 정의하고, 관심 있는 일에 모두 같은 묶음을 건다.
      *
      * <p>이벤트마다 다른 묶음을 쓰면 받는 쪽이 이벤트별로 읽는 법을 따로 알아야 한다.
+     *
+     * <p>먼저 지우고 시작한다. 보고 설정은 장비가 들고 있는 것이라 연결이 끊겼다 붙어도 남아 있고,
+     * 같은 번호로 다시 정의하면 이미 있다는 이유로 거절당한다.
+     * 호스트가 다시 뜬 뒤에도 같은 길로 지나갈 수 있어야 한다.
      */
     private void defineReporting(){
+        gem.deleteAllReports();
         gem.defineReport(1, List.of(profile.chamberVariable(), profile.lotVariable(),
                 profile.recipeVariable(), profile.processingStateVariable()));
         List<Long> watched = List.of(profile.recipeSelectedEvent(), profile.processingStartedEvent(),
@@ -98,6 +106,10 @@ public final class EquipmentLink implements AutoCloseable {
                 textOf(report, profile.recipeVariable()),
                 textOf(report, profile.processingStateVariable()),
                 report.reports().toString());
+    }
+
+    private EquipmentAlarm translate(GemAlarm alarm){
+        return new EquipmentAlarm(equipmentId, alarm.alarmId(), alarm.text(), alarm.raised());
     }
 
     private EquipmentEventKind kindOf(long eventId){
